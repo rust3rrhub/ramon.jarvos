@@ -8,3 +8,5 @@ dist/
 *.before_*
 *.backup
 *.viejo
+memory/long_term.json
+memory/routines.json
