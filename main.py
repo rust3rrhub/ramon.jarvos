@@ -610,6 +610,8 @@ class JarvisLive:
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
         self._interrupted          = False   # True while draining audio after user interrupt
+        self._barge_run     = 0
+        self._barge_request = False
         # Which engine is holding the conversation, and what it can do.
         # None means Gemini Live — the default and, unless somebody has gone to
         # the providers settings and chosen otherwise, always the case. Every
@@ -1843,14 +1845,20 @@ class JarvisLive:
             # the echo of what we are playing right now", sustained long enough
             # that a cough or a keystroke cannot trigger it.
             if jarvis_speaking:
-                # Nothing is streamed while JARVIS talks.
-                #
-                # Interrupting by voice used to live here: `EchoGuard` can pick a
-                # user out from under our own echo, and `core/echo.py` still does
-                # that for the tail below. Re-enabling is small — classify each
-                # block here and call interrupt() after `required_blocks` of
-                # agreement — but it depends on the listener's room, so it stays
-                # out until it can be tried on real hardware.
+                try:
+                    heard = self._echo.is_user_speech(
+                        indata, SEND_SAMPLE_RATE, _pcm_level(indata))
+                except Exception:
+                    heard = False
+                heard = heard or (_pcm_level(indata) > 0.20)
+                _dbg = getattr(self, '_dbg_n', 0) + 1; self._dbg_n = _dbg
+                if _dbg % 10 == 0:
+                    print(f'[BARGE] nivel={_pcm_level(indata):.3f} heard={heard} run={self._barge_run}')
+                self._barge_run = (self._barge_run + 1) if heard else 0
+                if self._barge_run >= 4:
+                    self._barge_run = 0
+                    self._barge_request = True
+                    print("[JARVIS] barge-in detectado")
                 return
 
             # ── Echo tail ────────────────────────────────────────────────────
@@ -2018,6 +2026,20 @@ class JarvisLive:
                     if response.server_content:
                         sc = response.server_content
 
+                        if getattr(sc, "interrupted", False):
+                            while True:
+                                try:
+                                    self.audio_in_queue.get_nowait()
+                                except Exception:
+                                    break
+                            self.set_speaking(False)
+                            self._visemes.reset()
+                            self._play_cursor = 0.0
+                            self._interrupted = False
+                            out_buf = []
+                            if self._turn_done_event:
+                                self._turn_done_event.clear()
+
                         if sc.output_transcription and sc.output_transcription.text:
                             txt = _clean_transcript(sc.output_transcription.text)
                             # A turn that involves a tool call passes through
@@ -2156,6 +2178,9 @@ class JarvisLive:
 
         try:
             while True:
+                if self._barge_request:
+                    self._barge_request = False
+                    self.interrupt()
                 try:
                     chunk = await asyncio.wait_for(
                         self.audio_in_queue.get(),
