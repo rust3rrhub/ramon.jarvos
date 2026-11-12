@@ -5,3 +5,14 @@ __pycache__/
 .env
 
 config/api_keys.json
+         HEAD
+
+
+config/api_keys.json
+
+*.before_*
+*.backup
+*.viejo
+memory/long_term.json
+memory/routines.json
+0bb3015 (Primera versión con instalador)
