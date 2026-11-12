@@ -1,0 +1,10 @@
+.venv/
+config/api_keys.json
+__pycache__/
+*.pyc
+build/
+dist/
+*.exe
+*.before_*
+*.backup
+*.viejo
