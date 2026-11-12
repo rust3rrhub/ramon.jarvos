@@ -1,12 +1,7 @@
-.venv/
-config/api_keys.json
-__pycache__/
-*.pyc
+﻿dist/
 build/
-dist/
 *.exe
-*.before_*
-*.backup
-*.viejo
-memory/long_term.json
-memory/routines.json
+__pycache__/
+.env
+
+config/api_keys.json

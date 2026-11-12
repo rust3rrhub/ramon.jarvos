@@ -27,8 +27,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "desktopicon"; Description: "Crear un acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Flags: unchecked
 
 [Files]
-Source: "C:\MARKBUILD\dist\MARK-LVII\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "assets\mark.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "C:\mark_build\dist\MARK-LVII\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\MARK LVII"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\mark.ico"
