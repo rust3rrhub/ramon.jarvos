@@ -78,6 +78,29 @@ def background_tasks(parameters: dict, player=None) -> str:
         rows = [_row(t) for t in eng.list(10)]
         return "\n".join(rows) if rows else "No background tasks yet."
 
+    if action == "delete":
+        _tid = str(a.get("task_id") or "").strip()
+        if not _tid:
+            return outcome.failed("background_tasks", "delete needs a task_id (use list to see them)")
+        _why = eng.delete(_tid)
+        return (outcome.failed("background_tasks", _why) if _why
+                else outcome.done("background_tasks", task_id=_tid, deleted=True))
+
+    if action == "open_folder":
+        import os as _os
+        try:
+            _root = str(eng.store.root)
+            _os.makedirs(_root, exist_ok=True)
+            _os.startfile(_root)
+        except Exception as _err:
+            return outcome.failed("background_tasks", "could not open the folder: " + str(_err))
+        return outcome.done("background_tasks", opened=_root)
+
+    if action == "clear":
+        _n = eng.clear_finished()
+        return outcome.done("background_tasks", deleted=_n,
+                            note="finished, failed and cancelled tasks removed; written reports are kept")
+
     tid = str(a.get("task_id") or "").strip()
     tasks = eng.list(50)
     if tid:
@@ -134,17 +157,22 @@ TOOL = {
         "work from. After start, say in one short sentence that it is under way — the result is "
         "announced by itself when done. "
         "list = the tasks and their state; status = how one is going; result = a finished task's "
-        "result; finish = stop now and write up what was found; cancel = stop without a result; "
+        "result; finish = stop now and write up what was found; cancel = stop it but KEEP it in the list (only when the user says stop or cancel); "
         "steer = add an instruction to a running task (note); agents = the available agents. "
-        "task_id may be left empty to mean the latest task."),
+        "task_id may be left empty to mean the latest task, except for delete. "
+        "delete = permanently remove one task, even one still running (it is stopped first); use delete whenever the user says delete, remove, erase or eliminate (task_id required); clear = remove all "
+        "finished tasks; use them only when the user asks, and the written reports are kept. "
+        "Tasks are stored in the memory/tasks folder; "
+        "open_folder opens that folder in the file explorer for the user."),
     "brief": "Hands long work (research, reports) to a background agent: start, list, status, "
-             "result, finish, cancel, steer.",
+             "result, finish, cancel, steer, delete, clear, open_folder.",
     "tier": "core",
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {"type": "STRING",
-                       "enum": ["start", "list", "status", "result", "finish", "cancel", "steer", "agents"]},
+                       "enum": ["start", "list", "status", "result", "finish", "cancel", "steer", "agents",
+                                "delete", "clear", "open_folder"]},
             "task": {"type": "STRING", "description": "for start: the whole task, self-contained"},
             "agent": {"type": "STRING", "description": "for start: researcher | general"},
             "minutes": {"type": "INTEGER", "description": "for start: time budget in minutes"},

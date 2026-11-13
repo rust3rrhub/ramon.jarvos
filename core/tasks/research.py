@@ -203,6 +203,28 @@ class ResearchRunner:
             self.e._finish(self.tid, "cancelled")
             raise _Stop()
 
+    def _ask_cancellable(self, system, turns, decls):
+        """Run the model call in a side thread so cancel/halt is seen within ~0.25 s."""
+        import threading
+        self._check()
+        box = {}
+
+        def work():
+            try:
+                box["ok"] = self.ask(system, turns, decls)
+            except BaseException as err:
+                box["err"] = err
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.25)
+            if self.flags["cancel"] or self.flags["halt"]:
+                self._check()
+        if "err" in box:
+            raise box["err"]
+        return box["ok"]
+
     def _wrap(self) -> bool:
         return bool(self.flags["finish"] or self._task().get("wrap_up"))
 
@@ -233,7 +255,7 @@ class ResearchRunner:
     def _call(self, system: str, turns: list, decls) -> dict:
         began = self.e._clock()
         try:
-            return self.ask(system, trim_turns(turns), decls)
+            return self._ask_cancellable(system, trim_turns(turns), decls)
         except NoModel as err:
             self._spend(self.e._clock() - began)
             if err.transient:
@@ -250,7 +272,7 @@ class ResearchRunner:
         exists, so running out of quota during a check never loses the report."""
         began = self.e._clock()
         try:
-            return self.ask(system, trim_turns(turns), None)
+            return self._ask_cancellable(system, trim_turns(turns), None)
         except NoModel as err:
             self.e._event(self.tid, "state", "verification skipped: " + str(err)[:120])
             return None

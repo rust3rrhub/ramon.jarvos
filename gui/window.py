@@ -1195,7 +1195,7 @@ class MainWindow(QMainWindow):
 
         tmp = snap["tmp"]
         if tmp >= 0:
-            self._g_tmp.set_value(min(100.0, tmp), f"{tmp:.0f}°")
+            self._g_tmp.set_value(min(100.0, tmp), f"{tmp:.0f}%")
         else:
             self._g_tmp.set_value(0, "N/A")
 
@@ -1348,7 +1348,7 @@ class MainWindow(QMainWindow):
         self._g_cpu = RingGauge("CPU")
         self._g_mem = RingGauge("MEMORY")
         self._g_gpu = RingGauge("GPU")
-        self._g_tmp = RingGauge("TEMP")
+        self._g_tmp = RingGauge("DISK")
         for i, g in enumerate((self._g_cpu, self._g_mem, self._g_gpu, self._g_tmp)):
             grid.addWidget(g, i // 2, i % 2)
         sysp.body.addWidget(grid_w)

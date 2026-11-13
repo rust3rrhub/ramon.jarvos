@@ -34,7 +34,15 @@ DEFAULT_FOCUSES = [
 
 
 def routines_path() -> Path:
-    return _BASE / "memory" / "routines.json"
+    new = _BASE / "memory" / "routines" / "routines.json"
+    old = _BASE / "memory" / "routines.json"
+    new.parent.mkdir(parents=True, exist_ok=True)
+    if old.exists() and not new.exists():
+        try:
+            old.replace(new)
+        except OSError:
+            return old
+    return new
 
 
 def seed_defaults(engine, brief_enabled: bool) -> None:

@@ -249,6 +249,41 @@ class TaskEngine:
         self._finish(tid, "cancelled")
         return True
 
+    def delete(self, tid: str) -> str:
+        """Remove a finished task and its files. Returns "" when done, else why not."""
+        t = self.store.get(tid)
+        if not t:
+            return "no such task"
+        if t["status"] in ACTIVE:
+            self.cancel(tid)
+        import time as _time
+        for _i in range(40):
+            t = self.store.get(tid)
+            if not t:
+                return "no such task"
+            with self._lock:
+                _busy = self._flags.get(tid) is not None
+            if t["status"] not in ACTIVE and not _busy:
+                break
+            _time.sleep(0.5)
+        else:
+            return "cancellation requested but the task is still stopping; try again in a few seconds"
+        if not self.store.delete(tid):
+            return "no such task"
+        import os as _os
+        _left_over = _os.path.exists(str(self.store.workdir(tid)))
+        if _left_over:
+            return "the task was removed but its folder is still in use; close what is using it and try again"
+        return ""
+
+    def clear_finished(self) -> int:
+        """Remove every done, failed or cancelled task. Returns how many."""
+        n = 0
+        for t in self.store.all():
+            if t["status"] in ("done", "failed", "cancelled") and not self.delete(t["id"]):
+                n += 1
+        return n
+
     def steer(self, tid: str, note: str) -> bool:
         note = " ".join(str(note or "").split())
         t = self.store.get(tid)
@@ -378,7 +413,8 @@ class TaskEngine:
                                                       f"say plainly what is unfinished."})
 
             try:
-                reply = ask(system, trim_turns(turns), None if final else decls)
+                reply = self._ask_cancellable(ask, system, trim_turns(turns),
+                                              None if final else decls, flags)
             except NoModel as e:
                 if final:
                     turns.pop()                      # ask again next time, same words
@@ -393,6 +429,8 @@ class TaskEngine:
                 self._finish(tid, "failed", error=str(e))
                 return
 
+            if reply is None:
+                continue                             # cancel/halt arrived during the model call
             turns.append({"role": "model", "text": reply.get("text") or "", "calls": reply.get("calls") or []})
             if reply.get("text"):
                 last_text = reply["text"]
@@ -431,6 +469,24 @@ class TaskEngine:
             used_s += self._clock() - round_began
             self.store.save_turns(tid, turns)
             self._account(tid, used_s, rounds)
+
+    def _ask_cancellable(self, ask, system, turns, decls, flags):
+        """Run the model call in a helper thread so cancel/halt is seen within ~0.5 s."""
+        box = {}
+        def _go():
+            try:
+                box["r"] = ask(system, turns, decls)
+            except BaseException as e:
+                box["e"] = e
+        th = threading.Thread(target=_go, daemon=True, name="task-ask")
+        th.start()
+        while th.is_alive():
+            th.join(0.5)
+            if flags["cancel"] or flags["halt"]:
+                return None
+        if "e" in box:
+            raise box["e"]
+        return box["r"]
 
     @staticmethod
     def _arg_hint(args) -> str:

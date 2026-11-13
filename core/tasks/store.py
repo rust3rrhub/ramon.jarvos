@@ -115,6 +115,49 @@ class TaskStore:
         write_json(self._turns_path(tid, key), turns)
 
     # ── housekeeping ─────────────────────────────────────────────────────────
+    @staticmethod
+    def _force_rmtree(path, attempts: int = 8) -> bool:
+        """rmtree that survives Windows/OneDrive: clears read-only flags and retries."""
+        import os as _os, stat as _stat, sys as _sys, time as _t
+        path = str(path)
+
+        def _fix(func, p, _exc):
+            try:
+                _os.chmod(p, _stat.S_IWRITE)
+                func(p)
+            except OSError:
+                pass
+
+        for i in range(attempts):
+            if not _os.path.exists(path):
+                return True
+            try:
+                if _sys.version_info >= (3, 12):
+                    shutil.rmtree(path, onexc=_fix)
+                else:
+                    shutil.rmtree(path, onerror=_fix)
+            except OSError:
+                pass
+            if not _os.path.exists(path):
+                return True
+            if i < attempts - 1:
+                _t.sleep(min(0.3 * (i + 1), 1.5))
+        return not _os.path.exists(path)
+
+    def delete(self, tid: str) -> bool:
+        """Forget one task: its record, its checkpoints and its working folder."""
+        tid = str(tid or "")
+        with self._lock:
+            if self._tasks.pop(tid, None) is None:
+                return False
+            for p in [self._path(tid)] + list(self.root.glob(f"{tid}.*turns.json")):
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+        self._force_rmtree(self.workdir(tid))
+        return True
+
     def _prune(self) -> None:
         """Keep the newest finished tasks; their reports live on regardless."""
         finished = sorted((t for t in self._tasks.values()
@@ -128,4 +171,4 @@ class TaskStore:
                     p.unlink()
                 except OSError:
                     pass
-            shutil.rmtree(self.workdir(tid), ignore_errors=True)
+            self._force_rmtree(self.workdir(tid), attempts=1)

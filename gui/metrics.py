@@ -43,6 +43,56 @@ _nvml_lib: object = None   # cached ctypes DLL
 _nvml_ok:  object = None   # None=untested, True=works, False=unavailable
 
 
+# GPU2026: any-vendor GPU utilisation from the Windows performance counters
+# (the same source Task Manager uses). Used when NVML is not available.
+def _pdh_gpu_windows() -> float:
+    """Busiest GPU engine type in %, or -1.0 if the counters cannot be read."""
+    try:
+        import ctypes, time
+
+        class _Item(ctypes.Structure):
+            _fields_ = [("name", ctypes.c_wchar_p),
+                        ("status", ctypes.c_ulong),
+                        ("value", ctypes.c_double)]
+
+        pdh = ctypes.windll.pdh
+        q = ctypes.c_void_p()
+        c = ctypes.c_void_p()
+        if pdh.PdhOpenQueryW(None, ctypes.c_size_t(0), ctypes.byref(q)) != 0:
+            return -1.0
+        try:
+            if pdh.PdhAddEnglishCounterW(
+                    q, r"\GPU Engine(*)\Utilization Percentage",
+                    ctypes.c_size_t(0), ctypes.byref(c)) != 0:
+                return -1.0
+            pdh.PdhCollectQueryData(q)
+            time.sleep(0.4)
+            pdh.PdhCollectQueryData(q)
+            size = ctypes.c_ulong(0)
+            count = ctypes.c_ulong(0)
+            pdh.PdhGetFormattedCounterArrayW(
+                c, 0x200, ctypes.byref(size), ctypes.byref(count), None)
+            if size.value == 0:
+                return -1.0
+            buf = ctypes.create_string_buffer(size.value)
+            if pdh.PdhGetFormattedCounterArrayW(
+                    c, 0x200, ctypes.byref(size), ctypes.byref(count), buf) != 0:
+                return -1.0
+            items = ctypes.cast(buf, ctypes.POINTER(_Item))
+            totals = {}
+            for i in range(count.value):
+                it = items[i]
+                if it.status not in (0, 1):
+                    continue
+                kind = (it.name or "").rsplit("engtype_", 1)[-1]
+                totals[kind] = totals.get(kind, 0.0) + it.value
+            return min(100.0, max(totals.values())) if totals else 0.0
+        finally:
+            pdh.PdhCloseQuery(q)
+    except Exception:
+        return -1.0
+
+
 def _nvml_gpu_windows() -> float:
     """Return NVIDIA GPU utilisation % using nvml.dll directly — zero subprocess."""
     global _nvml_lib, _nvml_ok
@@ -136,7 +186,7 @@ class _SysMetrics:
         self._slow_tick = (self._slow_tick + 1) % 3
         if self._slow_tick == 1:
             gpu = self._get_gpu()
-            tmp = self._get_temp()
+            tmp = self._get_disk()
         else:
             gpu = self.gpu
             tmp = self.tmp
@@ -166,7 +216,10 @@ class _SysMetrics:
 
         # Windows: nvml.dll via ctypes (already cached in _nvml_gpu_windows)
         if _OS == "Windows":
-            return _nvml_gpu_windows()
+            _v = _nvml_gpu_windows()
+            if _v >= 0:
+                return _v
+            return _pdh_gpu_windows()
 
         # Linux / macOS: libnvidia-ml shared lib via ctypes — init once, reuse
         try:
@@ -191,6 +244,18 @@ class _SysMetrics:
             pass
 
         return -1.0   # N/A — zero subprocess on all platforms
+
+    def _get_disk(self) -> float:
+        """Used space of the system drive in %, or -1.0 if it cannot be read."""
+        try:
+            import os
+            if _OS == "Windows":
+                path = os.environ.get("SystemDrive", "C:") + "\\"
+            else:
+                path = "/"
+            return float(psutil.disk_usage(path).percent)
+        except Exception:
+            return -1.0
 
     def _get_temp(self) -> float:
         # psutil — works on Linux; occasionally Windows with driver support

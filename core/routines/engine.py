@@ -240,13 +240,19 @@ class RoutineEngine:
         self._wake.set()
         return out
 
+    def clear_all(self) -> int:
+        """Remove every routine, built-in ones included. Returns how many."""
+        with self._lock:
+            n = len(self._doc["routines"])
+            self._doc["routines"].clear()
+            self._save()
+            return n
+
     def remove(self, rid: str) -> bool:
         with self._lock:
             r = self._find(rid)
             if r is None:
                 return False
-            if r.get("system"):
-                raise ValueError("a built-in routine can be turned off, not deleted")
             self._doc["routines"].remove(r)
             self._save()
             return True

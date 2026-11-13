@@ -105,6 +105,20 @@ def routines(parameters: dict, player=None) -> str:
             return (outcome.done("routines", removed=rid) if eng.remove(rid)
                     else outcome.failed("routines", "no routine with that id"))
 
+        if action == "clear":
+            return outcome.done("routines", removed=eng.clear_all(),
+                                note="all routines removed, built-in ones included")
+
+        if action == "open_folder":
+            import os as _os
+            try:
+                _root = str(desktop.routines_path().parent)
+                _os.makedirs(_root, exist_ok=True)
+                _os.startfile(_root)
+            except Exception as _err:
+                return outcome.failed("routines", "could not open the folder: " + str(_err))
+            return outcome.done("routines", opened=_root)
+
         if action == "run_now":
             return outcome.done("routines", id=rid, result=eng.run_now(rid))
 
@@ -127,17 +141,19 @@ TOOL = {
         "The built-in routines are builtin 'briefing' (the opening briefing: news_topic, extra, "
         "news true/false), 'checkin' (unprompted check-ins: focuses = what they may be about) and "
         "'news_watch' (the watched topics' headlines). list = all routines with ids; update = change "
-        "one by id or builtin (enabled, when, text, and the options above); remove = delete by id; "
+        "one by id or builtin (enabled, when, text, and the options above); remove = delete by id or by builtin name (briefing, checkin, news_watch), built-in routines included, only when the user asks; "
+        "clear = remove ALL routines, built-in ones included (only when the user asks); "
+        "open_folder = open the routines folder (memory/routines) in the file explorer. "
         "run_now = do it now; quiet_hours = 'HH:MM-HH:MM' when unprompted routines stay silent "
         "(empty turns it off). For a one-off reminder at a date and time, the reminder tool also "
         "shows a system notification."),
-    "brief": "Scheduled and automatic routines: add, list, update, remove, run_now, quiet_hours.",
+    "brief": "Scheduled and automatic routines: add, list, update, remove, clear, open_folder, run_now, quiet_hours.",
     "tier": "core",
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {"type": "STRING",
-                       "enum": ["add", "list", "update", "remove", "run_now", "quiet_hours"]},
+                       "enum": ["add", "list", "update", "remove", "clear", "open_folder", "run_now", "quiet_hours"]},
             "id": {"type": "STRING"},
             "builtin": {"type": "STRING", "enum": ["briefing", "checkin", "news_watch"]},
             "name": {"type": "STRING"},
