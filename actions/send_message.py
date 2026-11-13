@@ -324,7 +324,15 @@ def send_message(
     params       = parameters or {}
     receiver     = params.get("receiver", "").strip()
     message_text = params.get("message_text", "").strip()
-    platform     = params.get("platform", "whatsapp").strip()
+    platform     = (params.get("platform") or "").strip()
+    if not platform:
+        return outcome.failed(
+            "send_message",
+            "no messaging app was named - do not send anything; say the message aloud to the user instead. If they want it sent, ask which app to use "
+            "(WhatsApp, Telegram, Instagram, Signal, Discord or Messenger) "
+            "and do not send until they answer",
+            to=receiver,
+        )
 
     if not receiver:
         return outcome.failed("send_message", "no recipient was given")
@@ -410,8 +418,8 @@ def _send_and_report(player, platform: str, receiver: str,
 TOOL = {
     "name": "send_message",
     "description": (
-        "Sends a text message via WhatsApp, Telegram, or another messaging "
-        "platform. Write 'message_text' in the USER'S OWN LANGUAGE, exactly "
+        "Sends a text message through a messaging app. The user MUST name the app (WhatsApp, Telegram, Instagram, Signal, Discord or Messenger). If they did not name an app, do NOT call this tool at all: just say the greeting or message aloud to the user in the conversation. Never assume WhatsApp. "
+        "Write 'message_text' in the USER'S OWN LANGUAGE, exactly "
         "what they asked to be said. "
         "This tool answers immediately and sends in the background. On "
         "status=started say only that you are sending it, never that it is "
@@ -435,14 +443,12 @@ TOOL = {
             },
             "platform": {
                 "type": "STRING",
-                "description": "Platform: WhatsApp, Telegram, etc."
+                "description": "Messaging app the user named: WhatsApp, Telegram, Instagram, Signal, Discord or Messenger. Never guess: if the user did not name an app, do not use this tool"
             }
         },
         "required": [
             "receiver",
-            "message_text",
-            "platform"
-        ]
+            "message_text"]
     },
     "handler": send_message,
 }
