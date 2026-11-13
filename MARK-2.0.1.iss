@@ -1,6 +1,6 @@
 ﻿; Instalador de MARK LVII 2.0.1 (Inno Setup)
 #define MyAppName "MARK LVII"
-#define MyAppVersion "2.0.2"
+#define MyAppVersion "2.0.3"
 #define MyAppExe "MARK-LVII.exe"
 #ifndef DistDir
   #define DistDir "dist\MARK-LVII"
