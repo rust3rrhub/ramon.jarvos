@@ -1,4 +1,4 @@
-﻿dist/
+dist/
 build/
 *.exe
 __pycache__/
@@ -15,4 +15,8 @@ config/api_keys.json
 *.viejo
 memory/long_term.json
 memory/routines.json
-0bb3015 (Primera versión con instalador)
+
+memory/*.off
+memory/tasks/
+reports/
+patch_*.py
