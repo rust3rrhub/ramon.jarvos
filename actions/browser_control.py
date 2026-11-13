@@ -653,6 +653,27 @@ class _BrowserSession:
         if self._loop:
             asyncio.run_coroutine_threadsafe(self._async_close(), self._loop).result(10)
 
+    def close_hard(self):
+        """CLOSEALL17: really quit the CDP-attached Chrome (the assistant's own
+        profile), then detach. Used only by close / close_all."""
+        if self._loop and getattr(self, "_cdp", False):
+            try:
+                asyncio.run_coroutine_threadsafe(self._async_quit_browser(), self._loop).result(10)
+            except Exception as e:
+                print(f"[Browser] could not quit the browser: {e}")
+        self.close()
+
+    async def _async_quit_browser(self):
+        ctx = self._context
+        br = ctx.browser if ctx else None
+        if br is None:
+            return
+        cdp = await br.new_browser_cdp_session()
+        try:
+            await cdp.send("Browser.close")
+        except Exception:
+            pass  # the connection drops as Chrome exits
+
     async def _async_close(self):
         if self._context and not getattr(self, "_cdp", False):  # CDP9: leave attached Chrome open
             try:
@@ -1396,8 +1417,11 @@ class _BrowserSession:
         pages = [p for p in (ctx.pages if ctx else []) if not p.is_closed()]
         if not pages:
             return "No active tab to close."
-        target = None
+        # CLOSETAB16: Playwright makes EVERY page report visible + focused, so the old
+        # loop always picked the leftmost tab. Trust the focus check only when it points
+        # at ONE page; otherwise use the tab last opened or switched to (self._page).
         visible = []
+        focused = []
         for p in pages:
             try:
                 vis, foc = await p.evaluate("[document.visibilityState, document.hasFocus()]")
@@ -1406,12 +1430,16 @@ class _BrowserSession:
             if vis == "visible":
                 visible.append(p)
                 if foc:
-                    target = p
-                    break
-        if target is None and visible:
+                    focused.append(p)
+        if len(focused) == 1:
+            target = focused[0]
+        elif len(visible) == 1:
             target = visible[0]
-        if target is None:
-            target = self._page if (self._page and not self._page.is_closed()) else pages[-1]
+        elif self._page and not self._page.is_closed() and self._page in pages:
+            target = self._page
+        else:
+            target = pages[-1]
+        _idx = pages.index(target)
         if len(pages) <= 1:
             try:
                 await target.goto("about:blank")
@@ -1425,7 +1453,7 @@ class _BrowserSession:
             title = ""
         await target.close()
         rest = [p for p in ctx.pages if not p.is_closed()]
-        self._page = rest[-1] if rest else None
+        self._page = rest[min(_idx, len(rest) - 1)] if rest else None
         return f"Tab closed: {title or '(no title)'}"
 
     async def list_tabs(self) -> str:
@@ -1620,7 +1648,7 @@ class _SessionRegistry:
         with self._lock:
             sess = self._sessions.pop(browser_name, None)
         if sess:
-            sess.close()
+            getattr(sess, "close_hard", sess.close)()
             if self._active_browser == browser_name:
                 self._active_browser = ""
             return f"{browser_name} closed."
@@ -1634,7 +1662,7 @@ class _SessionRegistry:
             self._active_browser = ""
         for s in sessions:
             try:
-                s.close()
+                getattr(s, "close_hard", s.close)()
             except Exception:
                 pass
         return "All browsers closed: " + (", ".join(names) if names else "none")
