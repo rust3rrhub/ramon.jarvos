@@ -9,7 +9,7 @@ FOLDERS = [
     'actions', 'agents', 'assets', 'config', 'core', 'dashboard',
     'gui', 'localization', 'memory', 'plugins', 'providers',
 ]
-SKIP_DIRS = {'__pycache__', '.venv', 'build', 'dist', 'backup', 'backups'}
+SKIP_DIRS = {'tasks', '__pycache__', '.venv', 'build', 'dist', 'backup', 'backups'}
 SKIP_FILES = {'api_keys.json', 'long_term.json', 'routines.json'}          # las claves NO viajan en el instalador
 SKIP_EXT = ('.pyc', '.pyo', '.bak')
 
