@@ -654,7 +654,7 @@ class _BrowserSession:
             asyncio.run_coroutine_threadsafe(self._async_close(), self._loop).result(10)
 
     async def _async_close(self):
-        if self._context:
+        if self._context and not getattr(self, "_cdp", False):  # CDP9: leave attached Chrome open
             try:
                 await self._context.close()
             except Exception:
@@ -667,6 +667,14 @@ class _BrowserSession:
         self._context = self._page = None
 
     async def _adopt_page(self) -> Page:
+        page = await self._adopt_page_one()
+        try:
+            self._track_tabs()  # TABS16
+        except Exception as e:
+            print(f"[Browser] tab tracking not started: {e}")
+        return page
+
+    async def _adopt_page_one(self) -> Page:
         """
         launch_persistent_context already opens a starting tab.
         Instead of opening a new blank tab (about:blank), it adopts that tab —
@@ -733,6 +741,70 @@ class _BrowserSession:
             self._page = await self._adopt_page()
             print(f"[Browser] ✅ Safari launched")
             return
+
+        # CDP9: open the browser like a normal program and attach to it over CDP
+        try:
+            import urllib.request
+            _name = self.browser_name
+            _port = 9222 + (sum(ord(c) for c in str(_name)) % 50)
+            _url = f"http://127.0.0.1:{_port}"
+
+            def _alive():
+                try:
+                    urllib.request.urlopen(_url + "/json/version", timeout=0.7).read()
+                    return True
+                except Exception:
+                    return False
+
+            if not await asyncio.to_thread(_alive):
+                _exe = exe
+                if not _exe:
+                    try:
+                        _exe = _find_exe_windows(_WIN_EXE_HINTS.get(_name, _name))
+                    except Exception:
+                        _exe = None
+                if not _exe and _OS == "Windows" and "chrome" in str(_name).lower():
+                    for _env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+                        _base = os.environ.get(_env)
+                        if not _base:
+                            continue
+                        _c = os.path.join(_base, "Google", "Chrome", "Application", "chrome.exe")
+                        if os.path.exists(_c):
+                            _exe = _c
+                            break
+                if not _exe:
+                    raise RuntimeError("browser executable not found")
+                _prof = Path.home() / ".jarvis_profiles" / f"{_name}_cdp"
+                _prof.mkdir(parents=True, exist_ok=True)
+                _flags = (0x00000008 | 0x00000200) if _OS == "Windows" else 0
+                subprocess.Popen(
+                    [_exe,
+                     f"--remote-debugging-port={_port}",
+                     f"--user-data-dir={_prof}",
+                     "--no-first-run",
+                     "--no-default-browser-check",
+                     "--start-maximized"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL, creationflags=_flags, close_fds=True,
+                )
+                for _ in range(40):
+                    await asyncio.sleep(0.4)
+                    if await asyncio.to_thread(_alive):
+                        break
+                else:
+                    raise RuntimeError("debug port did not respond")
+
+            _browser = await engine_obj.connect_over_cdp(_url)
+            self._context = _browser.contexts[0] if _browser.contexts else await _browser.new_context()
+            self._page = await self._adopt_page()
+            self._cdp = True
+            self.profile_kind = "cdp"  # CDPKIND10: Jarvis profile with sign-in, not a degraded fallback
+            print(f"[Browser] Attached via CDP on port {_port} (Chrome stays open when Jarvis closes)")
+            return
+        except Exception as e:
+            print(f"[Browser] CDP attach failed ({e}), using the normal launch")
+            self._context = None
+            self._cdp = False
 
         profile = _real_profile_dir(self.browser_name)
 
@@ -953,7 +1025,7 @@ class _BrowserSession:
                 results.append(f"✗ {selector}: {e}")
         return "Form filled: " + ", ".join(results)
 
-    async def smart_click(self, description: str) -> str:
+    async def _smart_click_one(self, description: str) -> str:
         page = await self._get_page()
         for role in ("button", "link", "searchbox", "textbox", "menuitem", "tab"):
             try:
@@ -964,12 +1036,12 @@ class _BrowserSession:
             except Exception:
                 pass
         for attempt in (
-            lambda: page.get_by_text(description, exact=False).first.click(timeout=5_000),
-            lambda: page.get_by_placeholder(description, exact=False).first.click(timeout=5_000),
+            lambda: page.get_by_text(description, exact=False).first.click(timeout=1_500),
+            lambda: page.get_by_placeholder(description, exact=False).first.click(timeout=1_500),
             lambda: page.locator(
                 f'[alt*="{description}" i],[title*="{description}" i],'
                 f'[aria-label*="{description}" i]'
-            ).first.click(timeout=5_000),
+            ).first.click(timeout=1_500),
         ):
             try:
                 await attempt()
@@ -978,7 +1050,7 @@ class _BrowserSession:
                 pass
         return f"Could not find element: '{description}'"
 
-    async def smart_type(self, description: str, text: str) -> str:
+    async def _smart_type_one(self, description: str, text: str) -> str:
         page = await self._get_page()
         candidates = [
             ("placeholder", page.get_by_placeholder(description, exact=False)),
@@ -999,6 +1071,316 @@ class _BrowserSession:
                 continue
         return f"Could not find input: '{description}'"
 
+    # LABELI18N7: equivalent button/field names as (es, en, pt)
+    _LABELS = (
+        ("redactar", "compose", "escrever"),
+        ("enviar", "send", "enviar"),
+        ("responder", "reply", "responder"),
+        ("reenviar", "forward", "encaminhar"),
+        ("buscar", "search", "pesquisar"),
+        ("guardar", "save", "salvar"),
+        ("cancelar", "cancel", "cancelar"),
+        ("aceptar", "accept", "aceitar"),
+        ("siguiente", "next", "seguinte"),
+        ("anterior", "previous", "anterior"),
+        ("descartar", "discard", "descartar"),
+        ("borrador", "draft", "rascunho"),
+        ("borradores", "drafts", "rascunhos"),
+        ("bandeja de entrada", "inbox", "caixa de entrada"),
+        ("enviados", "sent", "enviados"),
+        ("archivar", "archive", "arquivar"),
+        ("eliminar", "delete", "excluir"),
+        ("configuracion", "settings", "configuracoes"),
+        ("configuración", "settings", "configurações"),
+        ("ajustes", "settings", "configurações"),
+        ("iniciar sesion", "sign in", "entrar"),
+        ("iniciar sesión", "sign in", "entrar"),
+        ("cerrar sesion", "sign out", "sair"),
+        ("cerrar sesión", "sign out", "sair"),
+        ("asunto", "subject", "assunto"),
+        ("para", "to", "para"),
+        ("destinatarios", "recipients", "destinatarios"),
+        ("adjuntar", "attach", "anexar"),
+        ("compartir", "share", "compartilhar"),
+        ("descargar", "download", "baixar"),
+        ("abrir", "open", "abrir"),
+        ("cerrar", "close", "fechar"),
+    )
+
+    async def _label_variants(self, page, description: str) -> list:
+        """The requested label plus its es/en/pt equivalents, page language first."""
+        d = (description or "").strip()
+        key = d.lower()
+        group = next((g for g in self._LABELS if key in g), None)
+        if not group:
+            return [d]
+        try:
+            lang = str(await page.evaluate("document.documentElement.lang || ''")).lower()[:2]
+        except Exception:
+            lang = ""
+        first = {"es": 0, "en": 1, "pt": 2}.get(lang)
+        out = []
+        if first is not None:
+            out.append(group[first])
+        out.append(d)
+        out.extend(group)
+        seen, res = set(), []
+        for x in out:
+            if x.lower() not in seen:
+                seen.add(x.lower())
+                res.append(x)
+        return res
+
+    async def smart_click(self, description: str) -> str:
+        page = await self._get_page()
+        tried = []
+        for term in await self._label_variants(page, description):
+            res = await self._smart_click_one(term)
+            if res.startswith("Clicked"):
+                if term.lower() != (description or "").strip().lower():
+                    res += f" (equivalent of '{description}')"
+                return res
+            tried.append(term)
+        return f"Could not find element: '{description}' (tried: {', '.join(tried)})"
+
+    async def smart_type(self, description: str, text: str) -> str:
+        page = await self._get_page()
+        tried = []
+        for term in await self._label_variants(page, description):
+            res = await self._smart_type_one(term, text)
+            if res.startswith("Typed"):
+                if term.lower() != (description or "").strip().lower():
+                    res += f" (equivalent of '{description}')"
+                return res
+            tried.append(term)
+        return f"Could not find input: '{description}' (tried: {', '.join(tried)})"
+
+    # ADSKIP14: real (trusted) mouse click on the skip button, then verify
+    _SKIP_SEL = ".ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-container button"
+
+    _AD_STATE_JS = """(sel) => {
+  var pl = document.querySelector('.html5-video-player');
+  var b = document.querySelector(sel);
+  var vis = false;
+  if (b) { var r = b.getBoundingClientRect(); vis = r.width > 0 && r.height > 0; }
+  return {ad: !!(pl && pl.classList.contains('ad-showing')), btn: vis};
+}"""
+
+    async def _ad_state(self, p):
+        try:
+            return await p.evaluate(self._AD_STATE_JS, self._SKIP_SEL)
+        except Exception:
+            return {"ad": False, "btn": False}
+
+    async def _click_skip(self, p) -> bool:
+        """Real mouse click on the skip button. True if the ad is gone a second later."""
+        try:
+            box = await p.locator(self._SKIP_SEL).first.bounding_box(timeout=1500)
+            if not box:
+                return False
+            await p.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        except Exception as e:
+            print(f"[Browser] skip click failed: {e}")
+            return False
+        await asyncio.sleep(1.0)
+        st = await self._ad_state(p)
+        return not st["ad"]
+
+    async def _ad_watch(self):
+        while True:
+            await asyncio.sleep(0.8)
+            ctx = self._context
+            if not ctx:
+                continue
+            for p in list(ctx.pages):
+                try:
+                    if p.is_closed() or "youtube.com" not in p.url:
+                        continue
+                    st = await self._ad_state(p)
+                    if st["ad"] and st["btn"]:
+                        ok = await self._click_skip(p)
+                        print(f"[Browser] auto skip ad: {'ok' if ok else 'ad still showing'}")
+                except Exception:
+                    pass
+
+    async def install_ad_skipper(self) -> None:
+        """Start the background watcher that skips YouTube ads (once per session)."""
+        await self._get_page()
+        task = getattr(self, "_adwatch_task", None)
+        if task is None or task.done():
+            self._adwatch_task = asyncio.ensure_future(self._ad_watch())
+
+    async def skip_ad(self) -> str:
+        await self._get_page()
+        ctx = self._context
+        pages = [p for p in (ctx.pages if ctx else []) if not p.is_closed() and "youtube.com" in p.url]
+        if not pages:
+            return "No YouTube tab is open."
+        seen_ad = False
+        tried = False
+        for p in pages:
+            st = await self._ad_state(p)
+            if not st["ad"]:
+                continue
+            seen_ad = True
+            if not st["btn"]:
+                continue
+            tried = True
+            if await self._click_skip(p):
+                return "Ad skipped."
+        if not seen_ad:
+            return "No ad is playing."
+        if not tried:
+            return "An ad is playing but has no skip button yet; it is clicked automatically when it appears."
+        return "I clicked the skip button but the ad is still showing."
+
+    # TABS16: remember closed tabs, reopen them, and search the browsing history
+    def _track_tabs(self):
+        ctx = self._context
+        if not ctx or getattr(self, "_tracked_ctx", None) is ctx:
+            return
+        self._tracked_ctx = ctx
+        if not hasattr(self, "_closed_tabs"):
+            self._closed_tabs = []
+        self._tab_info = {}
+
+        def skip(u):
+            return (not u) or u.startswith(("about:", "chrome:", "devtools:"))
+
+        def watch(p):
+            try:
+                self._tab_info[id(p)] = (p.url, "")
+            except Exception:
+                pass
+
+            async def upd():
+                try:
+                    self._tab_info[id(p)] = (p.url, await p.title())
+                except Exception:
+                    pass
+
+            def on_nav(frame, p=p):
+                try:
+                    if frame == p.main_frame and not skip(p.url):
+                        old = self._tab_info.get(id(p), ("", ""))
+                        self._tab_info[id(p)] = (p.url, old[1])
+                except Exception:
+                    pass
+
+            def on_load(_=None):
+                try:
+                    asyncio.ensure_future(upd())
+                except Exception:
+                    pass
+
+            def on_close(_=None, p=p):
+                info = self._tab_info.pop(id(p), None)
+                if info and not skip(info[0]):
+                    self._closed_tabs.append(info)
+                    del self._closed_tabs[:-20]
+
+            p.on("framenavigated", on_nav)
+            p.on("load", on_load)
+            p.on("close", on_close)
+
+        for p in list(ctx.pages):
+            watch(p)
+        ctx.on("page", watch)
+
+    async def _history_rows(self, term: str, limit: int):
+        import os
+        import shutil as _sh
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+
+        def work():
+            prof = Path.home() / ".jarvis_profiles" / f"{self.browser_name}_cdp"
+            src = prof / "Default" / "History"
+            if not src.exists():
+                return None
+            tmp = tempfile.mkdtemp()
+            dst = os.path.join(tmp, "History")
+            _sh.copy2(str(src), dst)
+            for suf in ("-wal", "-journal"):
+                s = str(src) + suf
+                if os.path.exists(s):
+                    _sh.copy2(s, dst + suf)
+            con = sqlite3.connect(dst)
+            try:
+                q = "SELECT url, title, last_visit_time FROM urls WHERE hidden = 0 AND url NOT LIKE 'chrome://%'"
+                args = []
+                for w in str(term or "").split():
+                    q += " AND (title LIKE ? OR url LIKE ?)"
+                    args += [f"%{w}%", f"%{w}%"]
+                q += " ORDER BY last_visit_time DESC LIMIT ?"
+                args.append(limit)
+                return con.execute(q, args).fetchall()
+            finally:
+                con.close()
+                _sh.rmtree(tmp, ignore_errors=True)
+
+        return await asyncio.to_thread(work)
+
+    async def history(self, term: str = "") -> str:
+        """Most recent pages from the browsing history, optionally filtered by words."""
+        from datetime import datetime, timedelta, timezone
+        try:
+            rows = await self._history_rows(term, 10)
+        except Exception as e:
+            return f"Could not read the history: {e}"
+        if rows is None:
+            return "There is no history yet in the assistant's browser."
+        if not rows:
+            return f"No pages in the history match '{term}'." if term else "The history is empty."
+        lines = []
+        for n, (url, title, ts) in enumerate(rows, 1):
+            try:
+                when = (datetime(1601, 1, 1) + timedelta(microseconds=ts)).replace(tzinfo=timezone.utc).astimezone().strftime("%d/%m %H:%M")
+            except Exception:
+                when = ""
+            lines.append(f"{n}. {title or '(no title)'} - {url} ({when})")
+        return "\n".join(lines)
+
+    async def reopen_tab(self) -> str:
+        """Reopen the most recently closed tab (or the latest page in the history)."""
+        await self._get_page()
+        self._track_tabs()
+        stack = getattr(self, "_closed_tabs", [])
+        if stack:
+            url, title = stack.pop()
+        else:
+            rows = await self._history_rows("", 1)
+            if not rows:
+                return "There is no closed tab recorded and the history is empty."
+            url, title = rows[0][0], rows[0][1]
+        new = await self._context.new_page()
+        self._page = new
+        try:
+            await new.goto(url, wait_until="domcontentloaded", timeout=30_000)
+        except Exception:
+            pass
+        return f"Reopened: {title or url} - {new.url}"
+
+    # HIST17: open the browser's own history page on screen
+    async def open_history(self) -> str:
+        await self._get_page()
+        ctx = self._context
+        new = await ctx.new_page()
+        self._page = new
+        try:
+            await new.goto("chrome://history", timeout=15_000)
+        except Exception as e:
+            print(f"[Browser] open_history goto: {e}")
+        try:
+            await new.bring_to_front()
+        except Exception:
+            pass
+        url = new.url or ""
+        if url.startswith("chrome://history"):
+            return f"History page opened: {url}"
+        return f"Could not open the history page (the new tab is at '{url or 'blank'}')."
+
     async def new_tab(self, url: str = "") -> str:
         page = await self._get_page()
         ctx  = page.context
@@ -1009,14 +1391,145 @@ class _BrowserSession:
         return "New tab opened."
 
     async def close_tab(self) -> str:
-        page = self._page
-        if page and not page.is_closed():
-            ctx   = page.context
-            await page.close()
-            pages = ctx.pages
-            self._page = pages[-1] if pages else None
-            return "Tab closed."
-        return "No active tab to close."
+        """CLOSETAB15: close the tab the user is looking at; never close the last tab (that would quit Chrome)."""
+        ctx = self._context
+        pages = [p for p in (ctx.pages if ctx else []) if not p.is_closed()]
+        if not pages:
+            return "No active tab to close."
+        target = None
+        visible = []
+        for p in pages:
+            try:
+                vis, foc = await p.evaluate("[document.visibilityState, document.hasFocus()]")
+            except Exception:
+                continue
+            if vis == "visible":
+                visible.append(p)
+                if foc:
+                    target = p
+                    break
+        if target is None and visible:
+            target = visible[0]
+        if target is None:
+            target = self._page if (self._page and not self._page.is_closed()) else pages[-1]
+        if len(pages) <= 1:
+            try:
+                await target.goto("about:blank")
+            except Exception:
+                pass
+            self._page = target
+            return "That was the only tab, so I left it open (blank) so the browser does not close."
+        try:
+            title = await target.title()
+        except Exception:
+            title = ""
+        await target.close()
+        rest = [p for p in ctx.pages if not p.is_closed()]
+        self._page = rest[-1] if rest else None
+        return f"Tab closed: {title or '(no title)'}"
+
+    async def list_tabs(self) -> str:
+        """Numbered list of the open tabs (title and URL)."""
+        ctx = self._context
+        pages = [p for p in (ctx.pages if ctx else []) if not p.is_closed()]
+        if not pages:
+            return "No open tabs."
+        lines = []
+        for n, p in enumerate(pages, 1):
+            try:
+                title = await p.title()
+            except Exception:
+                title = ""
+            mark = "  (active)" if p is self._page else ""
+            lines.append(f"{n}. {title or '(no title)'} - {p.url}{mark}")
+        return "\n".join(lines)
+
+    async def switch_tab(self, target: str = "") -> str:
+        """Go to a tab by number (1 = leftmost) or by text in its title or URL."""
+        ctx = self._context
+        pages = [p for p in (ctx.pages if ctx else []) if not p.is_closed()]
+        if not pages:
+            return "No open tabs."
+        target = str(target or "").strip()
+        if not target:
+            return "Say which tab: a number, or a word from its title or address."
+        page = None
+        if target.isdigit():
+            n = int(target)
+            if not 1 <= n <= len(pages):
+                return f"There is no tab {n}; there are {len(pages)} open."
+            page = pages[n - 1]
+        else:
+            t = target.lower()
+            for p in pages:
+                try:
+                    title = await p.title()
+                except Exception:
+                    title = ""
+                if t in title.lower() or t in p.url.lower():
+                    page = p
+                    break
+            if page is None:
+                return f"No open tab matches '{target}'."
+        await page.bring_to_front()
+        self._page = page
+        try:
+            title = await page.title()
+        except Exception:
+            title = ""
+        return f"Switched to tab {pages.index(page) + 1}: {title or page.url}"
+
+    async def zoom_tab(self, value: str = "") -> str:
+        """ZOOMCSS6: page zoom via CSS. 'in', 'out', 'reset' or a percentage."""
+        page = self._page or await self._get_page()
+        v = str(value or "in").strip().lower().replace("%", "")
+        levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500]
+
+        async def _read():
+            try:
+                z = await page.evaluate("parseFloat(document.documentElement.style.zoom) || 1")
+                return round(float(z) * 100)
+            except Exception:
+                return None
+
+        cur = await _read()
+        if cur is None:
+            return "Could not read the page zoom (page not ready)."
+
+        if v in ("in", "+", "up", "more", "mas"):
+            target = next((l for l in levels if l > cur + 1), levels[-1])
+        elif v in ("out", "-", "down", "less", "menos"):
+            target = next((l for l in reversed(levels) if l < cur - 1), levels[0])
+        elif v in ("reset", "0", "normal"):
+            target = 100
+        else:
+            try:
+                want = float(v)
+            except ValueError:
+                return "Say in, out, reset or a percentage."
+            target = min(levels, key=lambda l: abs(l - want))
+
+        await page.evaluate(
+            "z => { document.documentElement.style.zoom = z;"
+            " try { sessionStorage.setItem('__jzoom', z); } catch (e) {} }",
+            str(target / 100),
+        )
+
+        if not getattr(self, "_zoom_hooked", False):
+            try:
+                await page.add_init_script(
+                    "try { var z = sessionStorage.getItem('__jzoom');"
+                    " if (z) { var f = function () { document.documentElement.style.zoom = z; };"
+                    " f(); document.addEventListener('DOMContentLoaded', f); } } catch (e) {}"
+                )
+                self._zoom_hooked = True
+            except Exception:
+                pass
+
+        after = await _read()
+        if after == target:
+            return f"Zoom {cur}% -> {after}%"
+        return f"Zoom did NOT change (asked {target}%, page reports {after}%)."
 
     async def screenshot(self, path: str = None) -> str:
         page = await self._get_page()
@@ -1143,12 +1656,17 @@ _registry = _SessionRegistry()
 # by nothing else — it exists so that being told "that is not an action" also
 # tells you what the actions ARE.
 _ACTIONS = (
-    "go_to", "search", "new_tab", "close_tab",
+    "go_to", "search", "new_tab", "close_tab", "list_tabs", "switch_tab", "zoom_tab", "play_music", "skip_ad", "reopen_tab", "history", "open_history",
     "click", "smart_click", "type", "smart_type", "fill_form", "press",
     "scroll", "get_text", "get_url", "screenshot",
     "back", "forward", "reload",
     "switch", "list_browsers", "close", "close_all",
 )
+
+
+# True: go_to / search / new_tab open in Jarvis's own Chrome (controllable tabs).
+# False: they open in the user's normal browser, as before.
+_USE_JARVIS_CHROME = True
 
 
 def _unknown_action(action: str) -> str:
@@ -1215,9 +1733,18 @@ def browser_control(
     # opens here. The only exception: if an automation flow is already running,
     # navigation continues in that window (so multi-step tasks aren't split).
     if action in ("go_to", "search", "new_tab"):
-        if _registry.has(browser):
+        if _USE_JARVIS_CHROME or _registry.has(browser):
             sess = _registry.get(browser)
             try:
+                # dead context: the window was closed, so relaunch it
+                try:
+                    if sess._context is not None and not sess._context.pages:
+                        sess._context = None
+                        sess._page = None
+                except Exception:
+                    sess._context = None
+                    sess._page = None
+                sess.run(sess._launch())
                 if action == "search":
                     result = sess.run(sess.search(params.get("query", ""),
                                                   params.get("engine", "google")))
@@ -1287,6 +1814,27 @@ def browser_control(
             result = sess.run(sess.get_url())
         elif action == "press":
             result = sess.run(sess.press(params.get("key", "Enter")))
+        elif action == "skip_ad":  # ADSKIP13
+            result = sess.run(sess.skip_ad(), timeout=30)
+        elif action == "play_music":  # PLAYMUSIC12
+            from actions.youtube_video import _handle_play
+            result = _handle_play({"query": str(params.get("description") or params.get("text") or params.get("query") or "").strip()}, None)
+            try:
+                sess.run(sess.install_ad_skipper(), timeout=30)
+            except Exception as _e:
+                print(f"[Browser] ad skipper not installed: {_e}")
+        elif action == "reopen_tab":  # TABS16
+            result = sess.run(sess.reopen_tab(), timeout=40)
+        elif action == "history":
+            result = sess.run(sess.history(str(params.get("description") or params.get("text") or params.get("query") or "")), timeout=30)
+        elif action == "open_history":  # HIST17
+            result = sess.run(sess.open_history(), timeout=30)
+        elif action == "zoom_tab":
+            result = sess.run(sess.zoom_tab(params.get("description") or params.get("text") or "in"))
+        elif action == "list_tabs":
+            result = sess.run(sess.list_tabs())
+        elif action == "switch_tab":
+            result = sess.run(sess.switch_tab(params.get("description") or params.get("text") or ""))
         elif action == "close_tab":
             result = sess.run(sess.close_tab())
         elif action == "screenshot":
@@ -1338,7 +1886,7 @@ TOOL = {
         "(youtube.com, instagram.com) and get to the rest with smart_click on "
         "what the page shows, or use action='search', or ask the user. A "
         "guessed path is never acceptable. "
-        "TO CLICK OR TYPE ON A PAGE, PREFER action='smart_click' or "
+        "TO SKIP A YOUTUBE AD use action='skip_ad' (never smart_click on a skip button); ads are also skipped automatically while music plays. TO CLOSE ONE TAB use action='close_tab'. Use 'close' or 'close_all' ONLY when the user explicitly says to close the whole browser or all browsers. TO OPEN THE HISTORY PAGE ON SCREEN (the user says 'open the history') use action='open_history'; use action='history' only to read or search the list aloud. TO REOPEN A TAB THE USER CLOSED use action='reopen_tab'. TO LOOK THROUGH THE BROWSING HISTORY use action='history' with 'description' = words to look for (empty = the most recent pages); never say you cannot reopen tabs or read the history. FOR ANY REQUEST TO PLAY MUSIC, A SONG, AN ARTIST, AN ALBUM OR A VIDEO, use action='play_music' with 'description' = what to play (for example 'Querida Juan Gabriel'): it finds the first real video on YouTube and plays it in the assistant's own browser, signed in. NEVER search Google for it and never use go_to or search for music. Only use another app (open_app) when the user names a different music app such as Spotify. TO CLICK OR TYPE ON A PAGE, PREFER action='zoom_tab' zooms the active tab of the assistant's own browser, with 'description' = 'in' to zoom in / increase / enlarge, 'out' to zoom out / decrease, 'reset' to go back to normal; ONLY use a percentage when the user says an exact one (never send 100% to mean 'zoom in') (use it instead of computer_settings zoom for pages it opened); action='list_tabs' lists the open tabs; action='switch_tab' goes to one, with 'description' holding its number (1 = leftmost) or a word from its title or address. action='smart_click' or "
         "action='smart_type' with a 'description' of what the thing SAYS on "
         "screen - the visible label, in the page's own language. They search "
         "the page by role, label, placeholder and text and find it. Plain "
@@ -1365,7 +1913,7 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "go_to | search | click | type | scroll | fill_form | smart_click | smart_type | get_text | get_url | press | new_tab | close_tab | screenshot | back | forward | reload | switch | list_browsers | close | close_all"
+                "description": "go_to | search | click | type | scroll | fill_form | smart_click | smart_type | get_text | get_url | press | new_tab | close_tab | list_tabs | switch_tab | zoom_tab | play_music | skip_ad | reopen_tab | history | open_history | screenshot | back | forward | reload | switch | list_browsers | close | close_all"
             },
             "browser": {
                 "type": "STRING",

@@ -89,6 +89,32 @@ def _compress(img_bytes: bytes, source_format: str = "PNG") -> tuple[bytes, str]
         return img_bytes, f"image/{source_format.lower()}"
 
 
+def _posicion_raton():
+    """(x, y) del puntero del ratón en Windows, o None si no se puede saber."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        punto = wintypes.POINT()
+        if ctypes.windll.user32.GetCursorPos(ctypes.byref(punto)):
+            return punto.x, punto.y
+    except Exception:
+        pass
+    return None
+
+
+def _monitor_activo(monitors):
+    """El monitor donde está el puntero del ratón; si no se sabe, el primero."""
+    pantallas = monitors[1:] or monitors
+    pos = _posicion_raton()
+    if pos:
+        x, y = pos
+        for m in pantallas:
+            if (m["left"] <= x < m["left"] + m["width"]
+                    and m["top"] <= y < m["top"] + m["height"]):
+                return m
+    return pantallas[0]
+
+
 def _capture_screen() -> tuple[bytes, str]:
 
     if not _MSS:
@@ -96,7 +122,8 @@ def _capture_screen() -> tuple[bytes, str]:
 
     with mss.mss() as sct:
         monitors = sct.monitors          # [0] = all combined, [1..n] = real screens
-        target   = monitors[1] if len(monitors) > 1 else monitors[0]
+        target   = _monitor_activo(monitors)
+        print(f"[Vision] Monitor: izquierda={target['left']} arriba={target['top']} {target['width']}x{target['height']}")
         shot     = sct.grab(target)
         png      = mss.tools.to_png(shot.rgb, shot.size)
 

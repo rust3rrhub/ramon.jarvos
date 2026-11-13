@@ -63,6 +63,52 @@ def _get_api_key() -> str:
 
 
 def _open_url(url: str) -> None:
+    """JOPEN11: open in Jarvis's own Chrome (the signed-in profile) when it exists."""
+    try:
+        if not (is_mac() or is_linux()):
+            import os
+            from pathlib import Path
+            base = Path.home() / ".jarvis_profiles"
+            profs = sorted(base.glob("*_cdp"), key=lambda p: p.stat().st_mtime, reverse=True) if base.exists() else []
+            exe = None
+            for env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+                b = os.environ.get(env)
+                if b:
+                    c = os.path.join(b, "Google", "Chrome", "Application", "chrome.exe")
+                    if os.path.exists(c):
+                        exe = c
+                        break
+            if profs and exe:
+                prof = profs[0]
+                port = 9222 + (sum(ord(ch) for ch in prof.name[:-4]) % 50)
+                subprocess.Popen(
+                    [exe, f"--remote-debugging-port={port}", f"--user-data-dir={prof}",
+                     "--no-first-run", "--no-default-browser-check",
+                     "--autoplay-policy=no-user-gesture-required", url],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL, creationflags=0x00000008 | 0x00000200, close_fds=True,
+                )
+                # JOPEN15: wait for the debug port so the session attaches to this Chrome
+                # instead of launching a second one (which opened the video twice)
+                try:
+                    import time as _t
+                    import urllib.request as _ur
+                    for _ in range(40):
+                        try:
+                            _ur.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=0.7).read()
+                            break
+                        except Exception:
+                            _t.sleep(0.25)
+                except Exception:
+                    pass
+                print(f"[YouTube] Opened in the Jarvis Chrome profile: {prof.name}")
+                return
+    except Exception as e:
+        print(f"[YouTube] Jarvis profile open failed, using default browser: {e}")
+    _open_url_default(url)
+
+
+def _open_url_default(url: str) -> None:
     try:
         if is_mac():
             subprocess.Popen(["open", url])

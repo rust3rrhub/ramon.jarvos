@@ -1,0 +1,180 @@
+﻿18: # Importing playwright cost 198 ms at every launch, paid by action discovery
+20: # the project after pyautogui, and together the two were 78% of all module
+23: # WHY THIS STILL RAISES WHEN PLAYWRIGHT IS MISSING
+24: #     The eager import had a second job nobody wrote down: when playwright was
+25: #     absent this module failed to load, action_loader dropped it, and the model
+35: if importlib.util.find_spec("playwright") is None:      # pragma: no cover
+37:         "browser_control needs playwright, which is not installed. "
+38:         "Run: pip install playwright  &&  playwright install chromium"
+45:     from playwright.async_api import BrowserContext, Page, Playwright
+49: #     because the call sites say `pyautogui.press(...)` and a proxy answers that
+59: # PlaywrightTimeout starts as a private class that is never raised, so an
+60: # `except PlaywrightTimeout:` somehow reached before a session exists catches
+62: class _PlaywrightNotLoaded(Exception):
+67: async_playwright = None
+68: PlaywrightTimeout: type[BaseException] = _PlaywrightNotLoaded
+71: def _load_playwright() -> None:
+72:     """Import playwright and bind the two runtime symbols. Idempotent."""
+73:     global async_playwright, PlaywrightTimeout
+74:     if async_playwright is not None:
+76:     from playwright.async_api import (          # noqa: PLC0415 — deliberate
+77:         async_playwright as _ap,
+80:     async_playwright = _ap
+81:     PlaywrightTimeout = _timeout
+86: def _normalize_url(url: str) -> str:
+109: def _user_agent() -> str:
+129: def _real_profile_dir(browser: str) -> str:
+142:             "opera":    [Path(roam)  / "Opera Software"   / "Opera Stable",
+143:                          Path(local) / "Opera Software"   / "Opera Stable"],
+144:             "operagx":  [Path(roam)  / "Opera Software"   / "Opera GX Stable",
+145:                          Path(local) / "Opera Software"   / "Opera GX Stable"],
+183: def _firefox_profile_dir() -> Optional[str]:
+222: def _find_opera_windows() -> Optional[str]:
+242:             r"SOFTWARE\Clients\StartMenuInternet\OperaStable\shell\open\command",
+243:             r"SOFTWARE\Clients\StartMenuInternet\OperaGXStable\shell\open\command",
+263: def _find_exe_windows(prog_name: str) -> Optional[str]:
+308:                      "bins": ["google-chrome", "google-chrome-stable", "chromium-browser", "chromium"]},
+310:                      "bins": ["microsoft-edge", "microsoft-edge-stable"]},
+312:         "opera":    {"engine": "chromium", "channel": None, "bins": ["opera", "opera-stable"]},
+313:         "operagx":  {"engine": "chromium", "channel": None, "bins": ["opera", "opera-stable"]},
+315:         "vivaldi":  {"engine": "chromium", "channel": None, "bins": ["vivaldi-stable", "vivaldi"]},
+332: def _resolve_browser(name: str) -> dict | None:
+347:             print(f"[Browser] ⚠️  Opera executable not found on Windows.")
+379: def _detect_default_browser() -> str:
+461: def _launch_flags(name: str) -> list[str]:
+466: def _native_outcome(name: str, url: str) -> str:
+467:     """What a native launch actually established, as opposed to what it asked for.
+470:         Handing a URL to a browser executable proves one thing: the executable
+482:     The browser itself CAN be confirmed, cheaply, from the process table, so
+504: def _open_native(url: str, browser_name: Optional[str]) -> str:
+508:     about:blank tab or a blank profile NEVER shows up.
+524:     # Specific browser → launch its own executable, exactly like the user would.
+575:         # Spotify." off the back of a shell starting. Unlike the playwright
+604:     def __init__(self, browser_name: str):
+612:         self._pw:      Playwright     | None = None
+621:     def start(self):
+632:     def _run_loop(self):
+639:     async def _async_init(self):
+641:         # async_playwright or PlaywrightTimeout without coming through here
+643:         _load_playwright()
+644:         self._pw = await async_playwright().start()
+646:     def run(self, coro, timeout: int = 60) -> str:
+652:     def close(self):
+656:     async def _async_close(self):
+669:     async def _adopt_page(self) -> Page:
+671:         launch_persistent_context already opens a starting tab.
+672:         Instead of opening a new blank tab (about:blank), it adopts that tab —
+673:         so the user never sees an extra blank tab.
+676:         pages = self._context.pages
+677:         return pages[0] if pages else await self._context.new_page()
+679:     async def _launch(self):
+709:                 kwargs["executable_path"] = exe
+755:             kwargs["executable_path"] = exe
+775:         # Whether the browser is running is a question the process table
+812:     async def _get_page(self) -> Page:
+816:             self._page = await self._context.new_page()
+820:     async def go_to(self, url: str) -> str:
+826:         async def _do_goto(p: Page) -> str:
+831:             except PlaywrightTimeout:
+840:             print(f"[Browser] Still blank after goto — retrying on new tab: {url}")
+842:                 new_page   = await self._context.new_page()
+843:                 self._page = new_page
+844:                 result_url = await _do_goto(new_page)
+846:                 print(f"[Browser] New-tab retry failed: {e}")
+877:     async def search(self, query: str, engine: str = "google") -> str:
+881:     async def click(self, selector: str = None, text: str = None) -> str:
+892:         except PlaywrightTimeout:
+900:     async def type_text(self, selector: str = None, text: str = "",
+908:             # playwright raises when the field is not there, so reaching this
+914:     async def scroll(self, direction: str = "down", amount: int = 500) -> str:
+923:     async def press(self, key: str) -> str:
+931:     async def get_text(self) -> str:
+939:     async def get_url(self) -> str:
+943:     async def fill_form(self, fields: dict) -> str:
+956:     async def smart_click(self, description: str) -> str:
+958:         for role in ("button", "link", "searchbox", "textbox", "menuitem", "tab"):
+981:     async def smart_type(self, description: str, text: str) -> str:
+1002:     async def new_tab(self, url: str = "") -> str:
+1005:         new  = await ctx.new_page()
+1009:         return "New tab opened."
+1011:     async def close_tab(self) -> str:
+1016:             pages = ctx.pages
+1017:             self._page = pages[-1] if pages else None
+1018:             return "Tab closed."
+1019:         return "No active tab to close."
+1021:     async def screenshot(self, path: str = None) -> str:
+1030:     async def back(self) -> str:
+1038:     async def forward(self) -> str:
+1046:     async def reload(self) -> str:
+1054:     async def close_browser(self) -> str:
+1061:     def __init__(self):
+1067:     def has(self, browser_name: str | None = None) -> bool:
+1075:     def note_native_url(self, url: str) -> None:
+1078:     def pop_native_url(self) -> str:
+1083:     def _get_or_create(self, browser_name: str) -> _BrowserSession:
+1092:     def get(self, browser_name: str | None = None) -> _BrowserSession:
+1100:     def switch(self, browser_name: str) -> str:
+1106:     def close_one(self, browser_name: str) -> str:
+1116:     def close_all(self) -> str:
+1129:     def list_sessions(self) -> str:
+1142: # Every action this tool answers to. One list, used by the failure message and
+1143: # by nothing else — it exists so that being told "that is not an action" also
+1144: # tells you what the actions ARE.
+1145: _ACTIONS = (
+1146:     "go_to", "search", "new_tab", "close_tab",
+1150:     "switch", "list_browsers", "close", "close_all",
+1154: def _unknown_action(action: str) -> str:
+1155:     """Refuse an action this tool does not have, and say what it does have.
+1158:         `f"Unknown browser action: '{action}'"` is a plain string. Nothing above
+1162:         control function "couldn't understand the action" only because the model
+1165:         Worse, it taught nothing. A caller told "unknown action 'open'" and
+1174:         f"there is no browser action called {action or '(empty)'!r}",
+1175:         valid_actions=", ".join(_ACTIONS))
+1178: def browser_control(
+1185:     action  = params.get("action", "").lower().strip()
+1187:     result  = _unknown_action(action)
+1189:     if action == "switch":
+1191:         result = _registry.switch(target) if target else "Please specify a browser."
+1195:     if action == "list_browsers":
+1200:     if action == "close_all":
+1205:     if action == "close":
+1212:     # go_to / search / new_tab open the site in the user's own browser —
+1217:     if action in ("go_to", "search", "new_tab"):
+1221:                 if action == "search":
+1224:                 elif action == "new_tab":
+1225:                     result = sess.run(sess.new_tab(params.get("url", "")))
+1229:                 result = f"Browser action '{action}' timed out (60s)."
+1231:                 result = f"Browser error ({action}): {e}"
+1235:         if action == "search":
+1252:     # ── Interactive actions (click/type/read…) ───────────────────────────────
+1271:         if action == "click":
+1273:         elif action == "type":
+1276:         elif action == "scroll":
+1278:         elif action == "fill_form":
+1280:         elif action == "smart_click":
+1282:         elif action == "smart_type":
+1284:         elif action == "get_text":
+1286:         elif action == "get_url":
+1288:         elif action == "press":
+1290:         elif action == "close_tab":
+1291:             result = sess.run(sess.close_tab())
+1292:         elif action == "screenshot":
+1294:         elif action == "back":
+1296:         elif action == "forward":
+1298:         elif action == "reload":
+1301:             result = _unknown_action(action)
+1304:         result = f"Browser action '{action}' timed out (60s)."
+1306:         result = f"Browser error ({action}): {e}"
+1312: def _log(player, text: str):
+1321: # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
+1326:         "address, search, click, type, scroll, read the page, manage tabs, go "
+1339:         "what the page shows, or use action='search', or ask the user. A "
+1340:         "guessed path is never acceptable. "
+1341:         "TO CLICK OR TYPE ON A PAGE, PREFER action='smart_click' or "
+1342:         "action='smart_type' with a 'description' of what the thing SAYS on "
+1366:             "action": {
+1368:                 "description": "go_to | search | click | type | scroll | fill_form | smart_click | smart_type | get_text | get_url | press | new_tab | close_tab | screenshot | back | forward | reload | switch | list_browsers | close | close_all"
+1376:                 "description": "URL for go_to / new_tab action"
+1380:                 "description": "Search query for search action"
+1408:                 "description": "Key name for press action (e.g. Enter, Escape, F5)"
+1424:             "action"
