@@ -89,6 +89,40 @@ class HudCanvas(QWidget):
             self.hud_style = "face"
         self._core_phase = 0.0
 
+        # Brain centrepiece: PNG frames in assets/brain, crossfaded ping-pong.
+        # Set "hud_brain": false in config/api_keys.json to keep the face.
+        self._brain_frames = []
+        self._brain_cache = []
+        self._brain_cache_key = None
+        self._brain_pos = 0.0
+        self._brain_last = time.time()
+        self.use_brain = True
+
+        # Holographic avatar from videos in assets/avatar (gui/holo_video.py).
+        # Set "hud_avatar": false in config/api_keys.json to skip it.
+        self._holo = None
+        try:
+            from gui.theme import BASE_DIR as _BD, _read_full_config as _rfc
+            if _rfc().get("hud_avatar", True) is not False:
+                from gui.holo_video import HoloVideo
+                self._holo = HoloVideo(_BD / "assets" / "avatar", on_frame=self.update, parent=self)
+        except Exception as _e:
+            print(f"[HUD] video avatar not loaded: {_e}")
+            self._holo = None
+        try:
+            from gui.theme import BASE_DIR, _read_full_config
+            if _read_full_config().get("hud_brain", True) is False:
+                self.use_brain = False
+            _files = sorted((BASE_DIR / "assets" / "brain").glob("*.png"),
+                            key=lambda f: (0, int(f.stem), f.name) if f.stem.isdigit() else (1, 0, f.name))
+            for _f in _files:
+                _pm = QPixmap(str(_f))
+                if not _pm.isNull():
+                    self._brain_frames.append(_pm)
+        except Exception as _e:
+            print(f"[HUD] brain frames not loaded: {_e}")
+            self._brain_frames = []
+
         self._tick       = 0
         self._scale      = 1.0
         self._tgt_scale  = 1.0
@@ -417,6 +451,117 @@ class HudCanvas(QWidget):
     # the core brightens with the voice. Nothing here is decoration that moves
     # for its own sake, which is what made the old glowing orb feel dead.
 
+    def _holo_ok(self) -> bool:
+        return self._holo is not None and self.hud_style == "face"
+
+    def _paint_holo(self, p, cx, band_t, band_h, W):
+        main, acc = self._core_colours()
+        amp = self._amp_disp
+        active = (self.speaking or amp > 0.04
+                  or self.state in ("THINKING", "PROCESSING"))
+        h = band_h * 0.98
+        w = min(W * 0.95, h * 1.2)
+        rect = QRectF(cx - w / 2.0, band_t + (band_h - h) / 2.0, w, h)
+
+        # soft glow behind the figure, in the state colour
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        rg = QRadialGradient(cx, rect.center().y(), h * 0.62)
+        rg.setColorAt(0.0, with_alpha(acc, 0.0))
+        rg.setColorAt(1.0, with_alpha(main, 0.0))
+        p.setBrush(QBrush(rg))
+        p.drawEllipse(QRectF(cx - h * 0.62, rect.center().y() - h * 0.62, h * 1.24, h * 1.24))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+        self._holo.set_speaking(bool(self.speaking))
+        self._holo.paint(p, rect, active, self.muted)
+
+    def _brain_ok(self) -> bool:
+        return bool(self._brain_frames) and self.use_brain and self.hud_style == "face"
+
+    def _paint_brain(self, p, cx, band_t, band_h, W):
+        frames = self._brain_frames
+        n = len(frames)
+        src_w, src_h = frames[0].width(), frames[0].height()
+        bh = band_h * 0.80
+        bw = bh * src_w / max(1, src_h)
+        if bw > W * 0.92:
+            bw = W * 0.92
+            bh = bw * src_h / max(1, src_w)
+        tw, th = max(1, int(bw)), max(1, int(bh))
+        if self._brain_cache_key != (tw, th):
+            self._brain_cache = [f.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatio,
+                                          Qt.TransformationMode.SmoothTransformation) for f in frames]
+            self._brain_cache_key = (tw, th)
+
+        main, acc = self._core_colours()
+        amp = self._amp_disp
+        live = (self.speaking or amp > 0.04) and not self.muted
+        now = time.time()
+        dt = min(0.2, max(0.0, now - self._brain_last))
+        self._brain_last = now
+        self._brain_pos += dt * (0.9 + (1.8 * amp if live else 0.0))
+        t = now
+
+        top = band_t + (band_h - bh * 1.12) / 2.0
+        bcy = top + bh / 2.0
+        pcy = top + bh * 0.97
+
+        # soft glow behind the brain
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        rg = QRadialGradient(cx, bcy, bh * 0.75)
+        rg.setColorAt(0.0, with_alpha(acc, 0.16 + 0.22 * amp))
+        rg.setColorAt(0.55, with_alpha(main, 0.07))
+        rg.setColorAt(1.0, with_alpha(main, 0.0))
+        p.setBrush(QBrush(rg))
+        p.drawEllipse(QRectF(cx - bh * 0.75, bcy - bh * 0.75, bh * 1.5, bh * 1.5))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+        # platform: concentric ellipses with a faint pulse
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        prx = min(W * 0.40, bh * 0.78)
+        for k in range(5):
+            rx = prx * (0.38 + 0.15 * k)
+            ry = rx * 0.24
+            a = (0.75 - 0.12 * k) * (0.8 + 0.2 * math.sin(t * 2.0 - k * 0.7))
+            p.setPen(QPen(with_alpha(main, max(0.05, a)), 1.4 if k < 3 else 1.0))
+            p.drawEllipse(QRectF(cx - rx, pcy - ry, rx * 2, ry * 2))
+
+        # brain: crossfade each frame into the next, ping-pong
+        span = max(1, 2 * n - 2)
+        u = self._brain_pos % span
+        f = u if u <= n - 1 else span - u
+        i0 = min(n - 1, int(f))
+        i1 = min(n - 1, i0 + 1)
+        frac = f - i0
+        base_op = 0.45 if self.muted else 1.0
+        x = cx - self._brain_cache[0].width() / 2.0
+        p.setOpacity(base_op)
+        p.drawPixmap(int(x), int(top), self._brain_cache[i0])
+        if i1 != i0 and frac > 0.0:
+            p.setOpacity(base_op * frac)
+            p.drawPixmap(int(x), int(top), self._brain_cache[i1])
+        p.setOpacity(1.0)
+
+        # orbiting rings
+        orx = bw * 0.60
+        ory = orx * 0.22
+        for k, tilt in enumerate((-16.0, 10.0, 24.0)):
+            p.save()
+            p.translate(cx, bcy + bh * 0.04)
+            p.rotate(tilt)
+            r = QRectF(-orx * (1.0 - 0.07 * k), -ory * (1.0 - 0.07 * k),
+                       orx * 2 * (1.0 - 0.07 * k), ory * 2 * (1.0 - 0.07 * k))
+            p.setPen(QPen(with_alpha(acc, 0.14), 1.0))
+            p.drawEllipse(r)
+            start = int(((t * (38 + 14 * k)) % 360) * 16)
+            p.setPen(QPen(with_alpha(acc, 0.85), 2.0))
+            p.drawArc(r, start, 95 * 16)
+            p.setPen(QPen(with_alpha(main, 0.55), 1.4))
+            p.drawArc(r, start + 170 * 16, 55 * 16)
+            p.restore()
+
     def _core_colours(self):
         if self.muted:
             return qcol(C.MUTED_C), qcol(C.MUTED_C)
@@ -588,6 +733,196 @@ class HudCanvas(QWidget):
             p.drawText(QRectF(cx - r, cy - fsz, r * 2, fsz * 2),
                        Qt.AlignmentFlag.AlignCenter, name)
 
+    # Photo backdrop (assets/bg_jarvis.png), added as light over the dark grid.
+    _BG_OPACITY = 0.85     # lower it if the centre looks washed out behind the brain
+    _BG_ANCHOR_Y = 0.5     # 0.0 = keep the top of the picture, 1.0 = keep the bottom
+
+    # Hide the middle of the picture (its own brain and face), soft edge.
+    _HOLE_RX = 0.46    # half-width of the hidden centre, fraction of the width
+    _HOLE_RY = 0.46    # half-height of the hidden centre, fraction of the height
+    _HOLE_CY = 0.38    # where the hidden centre sits, from the top (0 = top)
+
+    def _hole(self, pm, W, H):
+        try:
+            from PyQt6.QtCore import QRectF as _R
+            from PyQt6.QtGui import (QBrush as _B, QColor as _Q, QImage as _I,
+                                     QPainter as _P, QRadialGradient as _G)
+            img = pm.toImage().convertToFormat(_I.Format.Format_ARGB32_Premultiplied)
+            q = _P(img)
+            q.setCompositionMode(_P.CompositionMode.CompositionMode_DestinationOut)
+            rx = W * self._HOLE_RX
+            ry = H * self._HOLE_RY
+            q.translate(W / 2.0, H * self._HOLE_CY)
+            q.scale(1.0, ry / rx)
+            g = _G(0.0, 0.0, rx)
+            g.setColorAt(0.0, _Q(0, 0, 0, 255))
+            g.setColorAt(0.85, _Q(0, 0, 0, 255))
+            g.setColorAt(1.0, _Q(0, 0, 0, 0))
+            q.fillRect(_R(-rx, -rx, rx * 2, rx * 2), _B(g))
+            q.end()
+            return QPixmap.fromImage(img)
+        except Exception:
+            return pm
+
+    # Keep only the platform at the bottom of the picture, soft edge.
+    # Set _KEEP_RX = 0.0 to show the whole picture again.
+    _KEEP_CY = 0.90    # centre of the visible area, from the top (0 = top, 1 = bottom)
+    _KEEP_RX = 0.44    # half-width, fraction of the width
+    _KEEP_RY = 0.20    # half-height, fraction of the height
+
+    def _keep(self, pm, W, H):
+        try:
+            if self._KEEP_RX <= 0:
+                return pm
+            from PyQt6.QtCore import QRectF as _R
+            from PyQt6.QtGui import (QBrush as _B, QColor as _Q, QImage as _I,
+                                     QPainter as _P, QRadialGradient as _G)
+            img = pm.toImage().convertToFormat(_I.Format.Format_ARGB32_Premultiplied)
+            mask = _I(img.width(), img.height(), _I.Format.Format_ARGB32_Premultiplied)
+            mask.fill(0)
+            m = _P(mask)
+            rx = W * self._KEEP_RX
+            ry = H * self._KEEP_RY
+            m.translate(W / 2.0, H * self._KEEP_CY)
+            m.scale(1.0, ry / rx)
+            g = _G(0.0, 0.0, rx)
+            g.setColorAt(0.0, _Q(0, 0, 0, 255))
+            g.setColorAt(0.6, _Q(0, 0, 0, 255))
+            g.setColorAt(1.0, _Q(0, 0, 0, 0))
+            m.fillRect(_R(-rx, -rx, rx * 2, rx * 2), _B(g))
+            m.end()
+            q = _P(img)
+            q.setCompositionMode(_P.CompositionMode.CompositionMode_DestinationIn)
+            q.drawImage(0, 0, mask)
+            q.end()
+            return QPixmap.fromImage(img)
+        except Exception:
+            return pm
+
+    # New platform: assets/platform_hud.png (the podium and its light beams on black),
+    # drawn as light over the starry backdrop. Set _NEW_PLATFORM = False to get the
+    # old picture backdrop back.
+    _NEW_PLATFORM = True
+    _PLAT_W = 0.88        # width of the picture, fraction of the window width
+    _PLAT_BOTTOM = 1.03  # where its bottom edge sits, fraction of the height (1.0 = very bottom)
+    _PLAT_GAIN = 1.0      # brightness, 1.0 = as is, lower = dimmer
+
+    _SHOW_PLATFORM = False   # True = the platform and its light beams again
+
+    def _paint_platform(self, p, W, H):
+        """True when the platform was drawn; False means: use the old backdrop."""
+        try:
+            from PyQt6.QtCore import Qt as _Qt
+            from PyQt6.QtGui import QPainter as _P, QPixmap as _M
+            src = getattr(self, "_plat_src", None)
+            if src is None:
+                import pathlib
+                f = pathlib.Path(__file__).resolve().parent.parent / "assets" / "platform_hud.png"
+                pm0 = _M(str(f))
+                self._plat_src = pm0 if not pm0.isNull() else False
+                src = self._plat_src
+            if not src:
+                return False
+            tw = max(2, int(W * self._PLAT_W))
+            if getattr(self, "_plat_key", None) != tw:
+                self._plat_key = tw
+                self._plat_pm = src.scaledToWidth(tw, _Qt.TransformationMode.SmoothTransformation)
+            pm = self._plat_pm
+            x = (W - pm.width()) / 2.0
+            y = H * self._PLAT_BOTTOM - pm.height()
+            p.save()
+            p.setCompositionMode(_P.CompositionMode.CompositionMode_Plus)
+            p.setOpacity(max(0.0, min(1.0, float(self._PLAT_GAIN))))
+            p.drawPixmap(int(x), int(y), pm)
+            p.restore()
+            return True
+        except Exception as e:
+            if not getattr(self, "_plat_warned", False):
+                self._plat_warned = True
+                print("[HUD] new platform not drawn:", e)
+            return False
+
+    def _paint_bg_image(self, p, W, H):
+        key = (W, H)
+        if getattr(self, "_bgimg_key", None) != key:
+            self._bgimg_key = key
+            self._bgimg = None
+            try:
+                src = getattr(self, "_bgimg_src", None)
+                if src is None:
+                    src = QPixmap(str(__import__("pathlib").Path(__file__).resolve().parent.parent / "assets" / "bg_jarvis.png"))
+                    self._bgimg_src = src
+                if not src.isNull() and W > 0 and H > 0:
+                    sc = src.scaled(W, H, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                    Qt.TransformationMode.SmoothTransformation)
+                    x = (sc.width() - W) // 2
+                    y = int((sc.height() - H) * self._BG_ANCHOR_Y)
+                    self._bgimg = self._keep(self._hole(sc.copy(x, y, W, H), W, H), W, H)
+            except Exception:
+                self._bgimg = None
+        if self._bgimg is None:
+            return
+        p.save()
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        p.setOpacity(self._BG_OPACITY)
+        p.drawPixmap(0, 0, self._bgimg)
+        p.restore()
+
+    # Deep-space backdrop: pure black with stars (replaces the blue grid backdrop).
+    _SPACE = True              # False = the old grid backdrop again
+    _SHOW_STATE_TEXT = False   # True = the "LISTENING / SPEAKING" line again
+
+    def _make_stars(self, W, H):
+        import random
+        from PyQt6.QtCore import QPointF as _PF
+        from PyQt6.QtGui import QBrush as _B, QColor as _Q, QPainter as _P, QPixmap as _M
+        pm = _M(max(1, W), max(1, H))
+        pm.fill(_Q(0, 0, 0))
+        rnd = random.Random(2026)
+        q = _P(pm)
+        q.setRenderHint(_P.RenderHint.Antialiasing)
+        q.setPen(Qt.PenStyle.NoPen)
+        tints = ((255, 255, 255), (200, 220, 255), (255, 240, 215), (170, 200, 255))
+        n = max(60, int(W * H / 2200))
+        for _ in range(n):
+            x = rnd.uniform(0, W)
+            y = rnd.uniform(0, H)
+            r, g, b = rnd.choice(tints)
+            k = rnd.random()
+            if k < 0.80:
+                size, a = 0.7, rnd.randint(70, 170)
+            elif k < 0.96:
+                size, a = 1.1, rnd.randint(130, 220)
+            else:
+                size, a = 1.7, 255
+            q.setBrush(_B(_Q(r, g, b, a)))
+            q.drawEllipse(_PF(x, y), size, size)
+        q.end()
+        self._twinkle = [(rnd.uniform(0, W), rnd.uniform(0, H), rnd.uniform(0, 6.28),
+                          rnd.uniform(0.6, 1.8), rnd.choice(tints))
+                         for _ in range(max(8, n // 12))]
+        return pm
+
+    def _paint_space(self, p, W, H):
+        import math, time
+        from PyQt6.QtCore import QPointF as _PF
+        from PyQt6.QtGui import QBrush as _B, QColor as _Q
+        key = (W, H)
+        if getattr(self, "_stars_key", None) != key or getattr(self, "_stars", None) is None:
+            self._stars = self._make_stars(W, H)
+            self._stars_key = key
+        p.drawPixmap(0, 0, self._stars)
+        t = time.monotonic()
+        p.save()
+        p.setPen(Qt.PenStyle.NoPen)
+        for x, y, ph, sp, (r, g, b) in getattr(self, "_twinkle", []):
+            a = int(60 + 190 * (0.5 + 0.5 * math.sin(t * sp + ph)))
+            p.setBrush(_B(_Q(r, g, b, a)))
+            p.drawEllipse(_PF(x, y), 1.3, 1.3)
+        p.restore()
+
+    _SHOW_WAVE = False   # True = the audio bars again
+
     def paintEvent(self, _):
         p = QPainter(self)
         if not p.isActive():      # device not ready (e.g. 0-size during layout) — skip cleanly
@@ -601,7 +936,13 @@ class HudCanvas(QWidget):
         if self._grid_cache is None or self._grid_key != key:
             self._grid_cache = self._make_grid(W, H)
             self._grid_key = key
-        p.drawPixmap(0, 0, self._grid_cache)
+        if self._SPACE:
+            self._paint_space(p, W, H)
+        else:
+            p.drawPixmap(0, 0, self._grid_cache)
+        if self._SHOW_PLATFORM:
+            if not (self._NEW_PLATFORM and self._paint_platform(p, W, H)):
+                self._paint_bg_image(p, W, H)
 
         cx, cy = W / 2, H / 2
         fw = min(W, H)
@@ -611,7 +952,11 @@ class HudCanvas(QWidget):
         band_t = 30.0
         band_h = max(60.0, sy - 14.0 - band_t)
 
-        if self._avatar is not None and self.hud_style == "face":
+        if self._holo_ok():
+            self._paint_holo(p, cx, band_t, band_h, W)
+        elif self._brain_ok():
+            self._paint_brain(p, cx, band_t, band_h, W)
+        elif self._avatar is not None and self.hud_style == "face":
             r_head = min(fw * 0.355, band_h / (self._avatar.SPAN + 0.08))
             head_cy = band_t + (band_h - self._avatar.SPAN * r_head) / 2.0 + r_head
             if self.muted:
@@ -650,10 +995,11 @@ class HudCanvas(QWidget):
         p.setFont(px_font(13, QFont.Weight.DemiBold, spacing=5))
         tw = p.fontMetrics().horizontalAdvance(txt)
         p.setPen(QPen(col))
-        p.drawText(QRectF(0, sy, W, 22), Qt.AlignmentFlag.AlignCenter, txt)
+        if self._SHOW_STATE_TEXT:
+            p.drawText(QRectF(0, sy, W, 22), Qt.AlignmentFlag.AlignCenter, txt)
         pulse = 0.85 if (self._blink or self.speaking or self.muted) else 0.40
         rule = min(110.0, W * 0.12)
-        for sgn in (-1, 1):
+        for sgn in ((-1, 1) if self._SHOW_STATE_TEXT else ()):
             x0 = cx + sgn * (tw / 2 + 14)
             lg = QLinearGradient(x0, 0, x0 + sgn * rule, 0)
             lg.setColorAt(0.0, with_alpha(col, pulse))
@@ -682,7 +1028,9 @@ class HudCanvas(QWidget):
                      else blend(C.PRI, 0.28 + 0.2 * env))
             x = wx0 + i * bw
             w = max(1.5, bw - 2.0)
-            p.fillRect(QRectF(x, wy - hgt, w, hgt), c)
-            p.fillRect(QRectF(x, wy + 1.5, w, hgt * 0.45), blend(c, 0.30))
+            if self._SHOW_WAVE:
+                p.fillRect(QRectF(x, wy - hgt, w, hgt), c)
+            if self._SHOW_WAVE:
+                p.fillRect(QRectF(x, wy + 1.5, w, hgt * 0.45), blend(c, 0.30))
 
         p.end()   # end deterministically so the backing store never flushes an active painter

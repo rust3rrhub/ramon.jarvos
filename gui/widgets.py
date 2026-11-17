@@ -421,6 +421,10 @@ class _DropCanvas(QWidget):
             edge, fill = blend(C.PRI, 0.75), blend(C.PRI, 0.08)
         else:
             edge, fill = blend(C.PRI, 0.38), blend(C.PRI, 0.04)
+        _ga = getattr(z, "glass_alpha", None)
+        if _ga is not None:
+            fill = QColor(fill)
+            fill.setAlpha(int(_ga))
         p.setBrush(QBrush(fill))
         pen = QPen(edge, 1, Qt.PenStyle.SolidLine if z._current_file else Qt.PenStyle.DashLine)
         pen.setDashOffset(z._dash_offset)
@@ -573,6 +577,8 @@ class HoloPanel(QWidget):
     small buttons can sit at the right of the header (add_header_widget)."""
 
     HEADER = 30
+    # None = fondo opaco de siempre. Un numero 0-255 = cristal con esa opacidad.
+    glass_alpha = None
 
     def __init__(self, title: str = "", code: str = "", parent=None, pad: int = 10):
         super().__init__(parent)
@@ -625,9 +631,17 @@ class HoloPanel(QWidget):
         W, H = self.width(), self.height()
         cut = 11
         g = QLinearGradient(0, 0, 0, H)
-        g.setColorAt(0.0, blend(C.PRI, 0.085))
-        g.setColorAt(0.18, blend(C.PRI, 0.045))
-        g.setColorAt(1.0, blend(C.PRI, 0.025))
+        _ga = self.glass_alpha
+
+        def _gl(col):
+            if _ga is None:
+                return col
+            c = QColor(col)
+            c.setAlpha(max(0, min(255, int(_ga))))
+            return c
+        g.setColorAt(0.0, _gl(blend(C.PRI, 0.085)))
+        g.setColorAt(0.18, _gl(blend(C.PRI, 0.045)))
+        g.setColorAt(1.0, _gl(blend(C.PRI, 0.025)))
         p.setBrush(QBrush(g))
         p.setPen(QPen(blend(C.PRI, 0.24), 1))
         p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), cut))
@@ -950,7 +964,12 @@ class IconButton(QPushButton):
         if not self.isEnabled():
             col = qcol(C.TEXT_DIM)
         hot = self.underMouse() or self.isChecked() or self.isDown()
-        p.setBrush(QBrush(blend(col, 0.20 if self.isDown() else 0.15 if hot else 0.06)))
+        _fill = blend(col, 0.20 if self.isDown() else 0.15 if hot else 0.06)
+        _ga = getattr(self, "glass_alpha", None)
+        if _ga is not None:
+            _fill = QColor(_fill)
+            _fill.setAlpha(min(255, int(_ga) + (45 if hot else 0)))
+        p.setBrush(QBrush(_fill))
         p.setPen(QPen(blend(col, 0.8 if hot else 0.42), 1))
         p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), 6))
         if self._compact:
@@ -1022,7 +1041,12 @@ class StateChip(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
         col = qcol(getattr(C, self._COLOURS.get(self._state, "PRI")))
-        p.setBrush(QBrush(blend(col, 0.10)))
+        _fill = blend(col, 0.10)
+        _ga = getattr(self, "glass_alpha", None)
+        if _ga is not None:
+            _fill = QColor(_fill)
+            _fill.setAlpha(int(_ga))
+        p.setBrush(QBrush(_fill))
         p.setPen(QPen(blend(col, 0.55), 1))
         p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), 9, ("tl", "tr", "br", "bl")))
         g = QRadialGradient(22, H / 2, 10)
@@ -1040,6 +1064,116 @@ class StateChip(QWidget):
         p.end()
 
 
+class NameBadge(QWidget):
+    """The assistant's name on a metal plaque, with a reactor at its left end.
+    Painted, so it follows the accent colour and the name with no assets."""
+
+    H = 44
+    SPACING = 4.0
+
+    def __init__(self, name: str = "", parent=None):
+        super().__init__(parent)
+        self._name = ""
+        self.setFixedHeight(self.H)
+        self.set_name(name)
+
+    def _font(self) -> QFont:
+        f = px_font(26, QFont.Weight.Bold)
+        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0)
+        return f
+
+    def _advances(self):
+        from PyQt6.QtGui import QFontMetricsF
+        fm = QFontMetricsF(self._font())
+        return fm, [fm.horizontalAdvance(ch) + self.SPACING for ch in self._name]
+
+    def set_name(self, name: str) -> None:
+        self._name = str(name or "").strip().upper()
+        _fm, adv = self._advances()
+        text_w = max(0.0, sum(adv) - (self.SPACING if adv else 0.0))
+        self.setFixedWidth(int(self.H + 12 + text_w + 40))
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        W, H = float(self.width()), float(self.height())
+
+        # plaque: flat at the reactor end, pointed at the far end
+        x0, tip = H * 0.55, 22.0
+        poly = QPolygonF([QPointF(x0, 6), QPointF(W - tip - 2, 6), QPointF(W - 2, H / 2),
+                          QPointF(W - tip - 2, H - 6), QPointF(x0, H - 6)])
+        fill = QColor(qcol(C.BG))
+        fill.setAlpha(150)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(fill))
+        p.drawPolygon(poly)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(with_alpha(C.PRI, 0.28), 4))
+        p.drawPolygon(poly)
+        p.setPen(QPen(qcol(C.PRI), 1.3))
+        p.drawPolygon(poly)
+
+        # reactor
+        cx, cy, r = H / 2 + 1, H / 2, H / 2 - 2
+        disc = QRadialGradient(cx, cy, r)
+        disc.setColorAt(0.0, with_alpha(C.PRI, 0.30))
+        disc.setColorAt(1.0, with_alpha(C.BG, 0.85))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(disc))
+        p.drawEllipse(QPointF(cx, cy), r, r)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(qcol(C.PRI), 1.6))
+        p.drawEllipse(QPointF(cx, cy), r, r)
+        p.setPen(QPen(blend(C.PRI, 0.55), 1))
+        p.drawEllipse(QPointF(cx, cy), r * 0.80, r * 0.80)
+        p.setPen(QPen(blend(C.PRI, 0.9), 1.3))
+        p.drawEllipse(QPointF(cx, cy), r * 0.44, r * 0.44)
+        p.setPen(QPen(blend(C.PRI, 0.6), 1))
+        for i in range(24):
+            a = math.radians(i * 15)
+            p.drawLine(QLineF(cx + r * 0.86 * math.cos(a), cy + r * 0.86 * math.sin(a),
+                              cx + r * 0.94 * math.cos(a), cy + r * 0.94 * math.sin(a)))
+        p.setPen(QPen(blend(C.PRI, 0.85), 1.2))
+        for i in range(8):
+            a = math.radians(i * 45 + 22.5)
+            p.drawLine(QLineF(cx + r * 0.46 * math.cos(a), cy + r * 0.46 * math.sin(a),
+                              cx + r * 0.76 * math.cos(a), cy + r * 0.76 * math.sin(a)))
+        core = QRadialGradient(cx, cy, r * 0.42)
+        core.setColorAt(0.0, QColor(255, 255, 255, 255))
+        core.setColorAt(0.45, with_alpha(C.PRI, 0.85))
+        core.setColorAt(1.0, with_alpha(C.PRI, 0.0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(core))
+        p.drawEllipse(QPointF(cx, cy), r * 0.42, r * 0.42)
+
+        # the name, in brushed metal
+        if not self._name:
+            p.end()
+            return
+        fm, adv = self._advances()
+        cap = fm.capHeight()
+        base = H / 2 + cap / 2
+        path = QPainterPath()
+        x = H + 12.0
+        font = self._font()
+        for ch, a in zip(self._name, adv):
+            path.addText(QPointF(x, base), font, ch)
+            x += a
+        p.strokePath(path, QPen(with_alpha(C.PRI, 0.35), 3.2))
+        metal = QLinearGradient(0, base - cap, 0, base)
+        metal.setColorAt(0.00, QColor(246, 250, 255))
+        metal.setColorAt(0.45, QColor(188, 202, 220))
+        metal.setColorAt(0.55, QColor(118, 133, 154))
+        metal.setColorAt(1.00, QColor(206, 219, 236))
+        p.fillPath(path, QBrush(metal))
+        p.strokePath(path, QPen(QColor(10, 20, 35, 140), 0.8))
+        p.end()
+
+
 class HeaderBar(QWidget):
     """The header's ground: a faint wash, and a bright rule along the bottom
     that is brightest in the middle, under the state chip."""
@@ -1050,8 +1184,13 @@ class HeaderBar(QWidget):
             return
         W, H = self.width(), self.height()
         g = QLinearGradient(0, 0, 0, H)
-        g.setColorAt(0, blend(C.PRI, 0.06))
-        g.setColorAt(1, qcol(C.BG))
+        _ga = getattr(self, "glass_alpha", None)
+        _c0, _c1 = QColor(blend(C.PRI, 0.06)), QColor(qcol(C.BG))
+        if _ga is not None:
+            _c0.setAlpha(int(_ga))
+            _c1.setAlpha(int(_ga))
+        g.setColorAt(0, _c0)
+        g.setColorAt(1, _c1)
         p.fillRect(self.rect(), QBrush(g))
         lg = QLinearGradient(0, 0, W, 0)
         lg.setColorAt(0.0, with_alpha(C.PRI, 0.05))
@@ -1144,7 +1283,12 @@ class CommandFrame(QWidget):
         W, H = self.width(), self.height()
         fw = QApplication.focusWidget()
         focus = fw is not None and self.isAncestorOf(fw)
-        p.setBrush(QBrush(blend(C.PRI, 0.10 if focus else 0.06)))
+        _fill = blend(C.PRI, 0.10 if focus else 0.06)
+        _ga = getattr(self, "glass_alpha", None)
+        if _ga is not None:
+            _fill = QColor(_fill)
+            _fill.setAlpha(min(255, int(_ga) + (30 if focus else 0)))
+        p.setBrush(QBrush(_fill))
         p.setPen(QPen(blend(C.PRI, 0.95 if focus else 0.5), 1))
         p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), 8))
         p.end()

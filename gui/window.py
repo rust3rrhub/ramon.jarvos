@@ -90,12 +90,24 @@ from gui.providers_panel import (
 from PyQt6.QtWidgets import QGridLayout
 
 from gui.style import DISPLAY_CSS, btn_css, hud_font, px_font, scroll_css
-from gui.widgets import (ArcLogo, CommandFrame, DataRow, HeaderBar, HoloPanel, IconButton,
+from gui.widgets import (ArcLogo, NameBadge, CommandFrame, DataRow, HeaderBar, HoloPanel, IconButton,
                          PanelText, RingGauge, RoutineRow, Sparkline, StateChip, StatusStrip,
                          TaskRow)
 
 
 from localization.manager import LanguageManager
+
+
+# Opacidad de los paneles sobre el avatar: 0 = invisible, 255 = opaco.
+PANEL_ALPHA = 45   # sistemas, red, estado, tareas y comando
+LOG_ALPHA = 80     # comunicaciones (algo mas oscuro para que el texto se lea)
+CMD_ALPHA = 35     # relleno de los controles del panel COMANDO
+
+
+HEADER_ALPHA = 40  # barra superior: 0 = sin relleno, 255 = opaca
+
+
+CONTENT_ALPHA = 130  # recuadro de resultados y quiz: 0 = sin fondo, 255 = opaco
 
 
 class MainWindow(QMainWindow):
@@ -166,7 +178,8 @@ class MainWindow(QMainWindow):
         self._customize_overlay: CustomizeOverlay | None = None
 
         central = QWidget()
-        central.setStyleSheet(f"background: {C.BG};")
+        central.setObjectName("JarvisCentral")
+        central.setStyleSheet(f"QWidget#JarvisCentral {{ background: {C.BG}; }}")
         self.setCentralWidget(central)
 
         root = QVBoxLayout(central)
@@ -184,6 +197,10 @@ class MainWindow(QMainWindow):
         # Center column: HUD + resizable content panel via QSplitter
         self.hud = HudCanvas(face_path, _display)
         self.hud.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        # El avatar es el fondo de toda la ventana: cuelga de central, detras de todo.
+        self.hud.setParent(central)
+        self.hud.lower()
+        self.hud.show()
         self._content_panel = self._build_content_panel()
         self._quiz_panel = self._build_quiz_panel()
 
@@ -353,7 +370,9 @@ class MainWindow(QMainWindow):
 
         # Stack: 0 = animated HUD, 1 = live camera, 2 = video
         self._hud_cam_stack = QStackedWidget()
-        self._hud_cam_stack.addWidget(self.hud)
+        self._hud_slot = QWidget()
+        self._hud_slot.setStyleSheet("background: transparent;")
+        self._hud_cam_stack.addWidget(self._hud_slot)
         self._hud_cam_stack.addWidget(_cam_cont)
         self._hud_cam_stack.addWidget(self._video_cont)
 
@@ -1139,6 +1158,7 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._fit_hud_background()
         self._fit_side_columns()
         cw = self.centralWidget()
         if self._overlay and self._overlay.isVisible():
@@ -1221,12 +1241,14 @@ class MainWindow(QMainWindow):
 
     def _build_header(self) -> QWidget:
         w = HeaderBar()
+        w.glass_alpha = HEADER_ALPHA
         w.setFixedHeight(58)
         self._header = w
         lay = QHBoxLayout(w)
         lay.setContentsMargins(14, 6, 14, 8)
         lay.setSpacing(10)
-        lay.addWidget(ArcLogo())
+        self._name_badge = NameBadge(self._assistant_name)
+        lay.addWidget(self._name_badge)
 
         name_col = QVBoxLayout()
         name_col.setSpacing(0)
@@ -1235,10 +1257,13 @@ class MainWindow(QMainWindow):
         self._title_lbl.setFont(px_font(19, QFont.Weight.Light, spacing=3.5))
         self._title_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         self._title_lbl.setToolTip(self._subtitle(display))
+        self._title_lbl.hide()   # el nombre ahora lo dibuja la placa
+        self._name_badge.setToolTip(self._subtitle(display))
         name_col.addWidget(self._title_lbl)
         self._sub_lbl = QLabel(f"{APP_VERSION}  ·  PERSONAL AI SYSTEM")
         self._sub_lbl.setFont(px_font(9, QFont.Weight.DemiBold, spacing=2.2))
         self._sub_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
+        self._sub_lbl.hide()   # sin "MARK LVII - PERSONAL AI SYSTEM"
         name_col.addWidget(self._sub_lbl)
         lay.addLayout(name_col)
         lay.addSpacing(8)
@@ -1248,11 +1273,13 @@ class MainWindow(QMainWindow):
         # sliders. Separating them is what keeps each list short enough to
         # read at a glance.
         self._drawer_btn = IconButton("gear", 32)
+        self._drawer_btn.glass_alpha = HEADER_ALPHA
         self._drawer_btn.setCheckable(True)
         self._drawer_btn.setToolTip("Setup — things you set once")
         self._drawer_btn.clicked.connect(self._toggle_drawer)
         lay.addWidget(self._drawer_btn)
         self._ctrl_btn = IconButton("sliders", 32)
+        self._ctrl_btn.glass_alpha = HEADER_ALPHA
         self._ctrl_btn.setCheckable(True)
         self._ctrl_btn.setToolTip("Controls — the everyday switches")
         self._ctrl_btn.clicked.connect(self._toggle_controls)
@@ -1260,6 +1287,7 @@ class MainWindow(QMainWindow):
         lay.addStretch()
 
         self._state_chip = StateChip()
+        self._state_chip.glass_alpha = HEADER_ALPHA
         lay.addWidget(self._state_chip)
         lay.addStretch()
 
@@ -1272,12 +1300,14 @@ class MainWindow(QMainWindow):
         clock_col.addWidget(self._clock_lbl)
         self._date_lbl = QLabel("")
         self._date_lbl.setFont(px_font(9, QFont.Weight.DemiBold, spacing=1.6))
-        self._date_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
+        self._date_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
         self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         clock_col.addWidget(self._date_lbl)
         lay.addLayout(clock_col)
         lay.addSpacing(4)
         self._fs_btn = IconButton("expand", 32)
+        self._fs_btn.set_look(colour="GREEN")   # verde; borra esta linea para volver al azul
+        self._fs_btn.glass_alpha = HEADER_ALPHA
         self._fs_btn.setToolTip("Fullscreen  [F11]")
         self._fs_btn.clicked.connect(self._toggle_fullscreen)
         lay.addWidget(self._fs_btn)
@@ -1291,6 +1321,18 @@ class MainWindow(QMainWindow):
     def _subtitle(display: str) -> str:
         return ("Just A Rather Very Intelligent System"
                 if display.replace(".", "") == "JARVIS" else "Personal AI Assistant")
+
+    def _fit_hud_background(self) -> None:
+        """El avatar ocupa todo el cuerpo de la ventana (entre cabecera y pie)
+        y los paneles quedan encima."""
+        hud = getattr(self, "hud", None)
+        cw = self.centralWidget()
+        if hud is None or cw is None:
+            return
+        top = 0
+        foot = self._status_strip.height() if hasattr(self, "_status_strip") else 0
+        hud.setGeometry(0, top, cw.width(), max(1, cw.height() - top - foot))
+        hud.lower()
 
     def _fit_side_columns(self) -> None:
         """Side columns grow with the window, within limits, so the centre keeps
@@ -1340,6 +1382,7 @@ class MainWindow(QMainWindow):
         lay.setSpacing(10)
 
         sysp = HoloPanel(_tr_ui("systems"), _tr_ui("live"))
+        sysp.glass_alpha = PANEL_ALPHA
         grid_w = QWidget()
         grid_w.setStyleSheet("background: transparent;")
         grid = QGridLayout(grid_w)
@@ -1355,11 +1398,13 @@ class MainWindow(QMainWindow):
         lay.addWidget(sysp)
 
         self._net_panel = HoloPanel(_tr_ui("network"), "--")
+        self._net_panel.glass_alpha = PANEL_ALPHA
         self._net_spark = Sparkline(samples=60, floor=0.25)
         self._net_panel.body.addWidget(self._net_spark)
         lay.addWidget(self._net_panel)
 
         stp = HoloPanel(_tr_ui("status"), "")
+        stp.glass_alpha = PANEL_ALPHA
         os_name = {"Windows": "WINDOWS", "Darwin": "MACOS", "Linux": "LINUX"}.get(_OS, _OS.upper())
         self._row_uptime = DataRow("UPTIME", "--:--", "GREEN")
         self._row_proc = DataRow("PROCESSES", "--")
@@ -1375,6 +1420,7 @@ class MainWindow(QMainWindow):
         # Background tasks (core/tasks). Read from the engine every two seconds —
         # an in-memory list, no disk — and hidden rows cost nothing to paint.
         self._tasks_panel = HoloPanel(_tr_ui("tasks"), "")
+        self._tasks_panel.glass_alpha = PANEL_ALPHA
         rows_box = QWidget()
         rows_box.setStyleSheet("background: transparent;")
         rows_lay = QVBoxLayout(rows_box)
@@ -1595,12 +1641,15 @@ class MainWindow(QMainWindow):
         lay.setSpacing(10)
 
         comm = HoloPanel(_tr_ui("communications"), _tr_ui("log"))
+        comm.glass_alpha = LOG_ALPHA
         self._log = LogWidget()
         comm.body.addWidget(self._log)
         lay.addWidget(comm, stretch=1)
 
         cmd = HoloPanel(_tr_ui("command"), _tr_ui("input"))
+        cmd.glass_alpha = PANEL_ALPHA
         self._drop_zone = FileDropZone()
+        self._drop_zone.glass_alpha = CMD_ALPHA
         self._drop_zone.file_selected.connect(self._on_file_selected)
         cmd.body.addWidget(self._drop_zone)
 
@@ -1615,11 +1664,13 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.setSpacing(8)
         self._mute_btn = IconButton("mic", 38, "MIC ACTIVE", "GREEN")
+        self._mute_btn.glass_alpha = CMD_ALPHA
         self._mute_btn.setToolTip("Mute or unmute the microphone  [F4]")
         self._mute_btn.clicked.connect(self._toggle_mute)
         self._style_mute_btn()
         row.addWidget(self._mute_btn, 1)
         self._interrupt_btn = IconButton("stop", 38, "INTERRUPT", "MUTED_C")
+        self._interrupt_btn.glass_alpha = CMD_ALPHA
         self._interrupt_btn.setToolTip("Stop the assistant mid-sentence  [ESC]")
         self._interrupt_btn.clicked.connect(self._do_interrupt)
         row.addWidget(self._interrupt_btn, 1)
@@ -1828,6 +1879,7 @@ class MainWindow(QMainWindow):
 
     def _build_input_row(self) -> QWidget:
         box = CommandFrame()
+        box.glass_alpha = CMD_ALPHA
         row = QHBoxLayout(box)
         row.setContentsMargins(12, 0, 4, 0)
         row.setSpacing(6)
@@ -1850,6 +1902,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self._input, stretch=1)
 
         send = IconButton("send", 32)
+        send.glass_alpha = CMD_ALPHA
         send.setToolTip("Send  [Enter]")
         send.clicked.connect(self._send)
         row.addWidget(send)
@@ -1862,6 +1915,7 @@ class MainWindow(QMainWindow):
         """
         w = HoloPanel(_tr_ui("briefing"), "")
         w.setObjectName("ContentPanel")
+        w.glass_alpha = CONTENT_ALPHA
         w.hide()
         # The panel paints its own title and time; these stand in for the
         # labels that used to hold them, so everything that sets them still does.
@@ -1869,6 +1923,7 @@ class MainWindow(QMainWindow):
         self._content_ts_lbl = PanelText(w, "code")
 
         dismiss = IconButton("close", 22)
+        dismiss.glass_alpha = CONTENT_ALPHA
         dismiss.setToolTip("Dismiss")
         dismiss.clicked.connect(w.hide)
         w.add_header_widget(dismiss)
@@ -2113,11 +2168,13 @@ class MainWindow(QMainWindow):
     def _build_quiz_panel(self) -> QWidget:
         w = HoloPanel(_tr_ui("quiz"), "")
         w.setObjectName("QuizPanel")
+        w.glass_alpha = CONTENT_ALPHA
         w.hide()
         self._quiz_title_lbl = PanelText(w, "title")
         self._quiz_count_lbl = PanelText(w, "code")
 
         quit_btn = IconButton("close", 22)
+        quit_btn.glass_alpha = CONTENT_ALPHA
         quit_btn.setToolTip("Dismiss")
         quit_btn.clicked.connect(self._hide_quiz)
         w.add_header_widget(quit_btn)
@@ -2726,6 +2783,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{display} — {APP_VERSION}")
         self._title_lbl.setText(display)
         self._title_lbl.setToolTip(self._subtitle(display))
+        self._name_badge.set_name(display)
+        self._name_badge.setToolTip(self._subtitle(display))
         self._log._ai_name_lc = self._assistant_name.lower()
         self.hud._assistant_name = display
 
